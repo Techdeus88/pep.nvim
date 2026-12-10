@@ -1,0 +1,109 @@
+-- One line on how a vim.pack call ended, the same way for each of them: what it reached,
+-- what failed, how long it took. disk.lua and init.lua report these; anything listening to
+-- PackOp, Installed, Updated or Deleted can build the same line from the payload.
+--
+--   add     installed 3 plugins: a, b, c · 1 plugin failed: d · in 2.1s
+--   update  updated 2 plugins: a, b · in 0.8s · restart to use the new code of what was loaded
+--   del     deleted 1 plugin: a · in 0.1s
+--   get     12 plugins on disk · 10 added this session · 2 orphans: x, y · in 0.0s
+
+local M = {}
+
+---@alias pep.Op 'add'|'update'|'del'|'get'
+
+--- Names, sorted and joined.
+---@param names string[]
+---@return string
+function M.list(names)
+  local sorted = vim.list_slice(names)
+  table.sort(sorted)
+  return table.concat(sorted, ', ')
+end
+
+--- `n` of something, plural when it is not one: 1 plugin, 2 plugins.
+---@param n integer
+---@param one string
+---@return string
+function M.count(n, one)
+  return ('%d %s%s'):format(n, one, n == 1 and '' or 's')
+end
+
+---@param n integer
+---@param one string
+---@param names string[]
+---@return string
+local function counted(n, one, names)
+  return ('%s: %s'):format(M.count(n, one), M.list(names))
+end
+
+-- The ops that change the disk: what they did, and what they say when they did nothing.
+---@type table<string, { done: string, verb: string, none: string }>
+local changes = {
+  add = { done = 'installed', verb = 'installed', none = 'nothing installed' },
+  update = { done = 'updated', verb = 'updated', none = 'nothing to update' },
+  del = { done = 'deleted', verb = 'deleted', none = 'nothing deleted' },
+}
+-- The names an Updated or Deleted payload already uses for them.
+changes.delete = changes.del
+
+---@class pep.OpResult
+---@field names? string[] what it was asked about
+---@field installed? string[] add: what is on disk now that was not before
+---@field updated? string[] update: what moved
+---@field deleted? string[] del: what is gone
+---@field failed? string[] what it could not do
+---@field ms number how long it took
+---@field restart? boolean update: something loaded changed under you
+---@field total? integer get: how many vim.pack has
+---@field active? integer get: how many vim.pack.add() was given this session (vim.pack's `active`)
+---@field orphans? string[] get: on disk, named by no spec
+
+--- What a change reached: the field its payload names it by, or, for an add given only
+--- what it was asked to install and what failed, the rest of those.
+---@param op string
+---@param d pep.OpResult
+---@return string[]
+local function reached(op, d)
+  local field = changes[op].done
+  if d[field] then
+    return d[field]
+  end
+  local failed = d.failed or {}
+  return vim.tbl_filter(function(name)
+    return not vim.list_contains(failed, name)
+  end, d.names or {})
+end
+
+--- How a vim.pack call went, in one line.
+---@param op pep.Op|'delete'
+---@param d pep.OpResult
+---@return string
+function M.summary(op, d)
+  local parts = {}
+  if op == 'get' then
+    parts[1] = ('%s on disk'):format(M.count(d.total or 0, 'plugin'))
+    if d.active then
+      parts[#parts + 1] = ('%d added this session'):format(d.active)
+    end
+    local orphans = d.orphans or {}
+    if #orphans > 0 then
+      parts[#parts + 1] = counted(#orphans, 'orphan', orphans)
+    end
+  else
+    local c = assert(changes[op], 'no summary for ' .. tostring(op))
+    local done = reached(op, d)
+    parts[1] = #done == 0 and c.none or ('%s %s'):format(c.verb, counted(#done, 'plugin', done))
+    local failed = d.failed or {}
+    if #failed > 0 then
+      parts[#parts + 1] = ('%s failed: %s'):format(M.count(#failed, 'plugin'), M.list(failed))
+    end
+  end
+  parts[#parts + 1] = ('in %.1fs'):format((d.ms or 0) / 1000)
+  local line = table.concat(parts, ' · ')
+  if d.restart then
+    line = line .. ' · restart to use the new code of what was loaded'
+  end
+  return line
+end
+
+return M

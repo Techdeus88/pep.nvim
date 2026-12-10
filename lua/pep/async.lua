@@ -1,0 +1,628 @@
+-- The one file that touches vim.async. Everything in pep that waits goes through here.
+--
+-- Three rules live here, so the rest of pep never has to think about them:
+--
+-- * Work is owned by what it is for, not by who asked first. A plugin's load, build or
+--   install is a top-level task (spawn), started at once, that any number of triggers
+--   await. Closing a trigger never cancels a load someone else is also waiting on.
+-- * Nothing waits by blocking but block(), and only pep.load() calls it: a function you
+--   call that must answer whether the plugin loaded. Everything else is fire and report:
+--   setup() starts the session and returns, a trigger starts a load and replays when it
+--   ends, require() takes a load that finished at once and refuses one still under way.
+--   A load that never has to wait (no build, no awaiting config) finishes before the call
+--   that started it returns, so most of them are ready at once anyway.
+-- * vim.pack runs one call at a time, outside pep's tasks. vim.pack.add/update wait for
+--   git with their own task and :wait(); called from inside a pep task that task would
+--   become pep's child, and closing pep's would cancel a clone. pack() calls them from a
+--   plain coroutine, so vim.pack's task stays its own, with no tick in between.
+--
+-- Awaits between pep tasks are recorded, so a cycle (A's config requires B, which needs A)
+-- raises at once instead of deadlocking.
+
+local async = vim.async
+
+local M = {}
+
+M.sleep = async.sleep
+M.timeout = async.timeout
+M.iter = async.iter
+M.semaphore = async.semaphore
+M.wrap = async.wrap
+M.checkpoint = async.checkpoint
+M.is_closing = async.is_closing
+
+--- What await() and block() raise or return when waiting would close a cycle.
+M.CYCLE = 'pep: waiting here would deadlock (a cycle)'
+
+--- How long block() waits, in ms, before it gives up: a cycle pep could not see, one
+--- through a task of your own, ends here instead of holding Neovim.
+M.block_timeout = 10000
+
+---@class pep.Holder a pep task, known before vim.async has made it
+---@field co? thread the task's coroutine, once it has started
+
+-- Weak: a finished task and its coroutine go with the garbage.
+---@type table<vim.async.Task, pep.Holder>
+local holders = setmetatable({}, { __mode = 'k' })
+---@type table<thread|table, pep.Holder> the pep task each coroutine waits on now
+local waits = setmetatable({}, { __mode = 'k' })
+
+-- LuaJIT's coroutine.running() is nil on the main thread: this stands for it.
+local MAIN = {}
+
+---@return thread|table
+local function running()
+  return coroutine.running() or MAIN
+end
+
+---@param holder pep.Holder
+---@param fn async fun(...): ...
+---@return async fun(...): ...
+local function tracked(holder, fn)
+  ---@async
+  local function run(...)
+    holder.co = coroutine.running()
+    return fn(...)
+  end
+  return run
+end
+
+--- Whether waiting on `target` from here would wait on ourselves: follow what each task
+--- waits on, from `target`, and see if the chain comes back to this coroutine.
+---@param target vim.async.Task
+---@return boolean
+local function closes_cycle(target)
+  local me = running()
+  local seen = {}
+  local h = holders[target]
+  while h and not seen[h] do
+    seen[h] = true
+    if not h.co then
+      return false
+    end
+    if h.co == me then
+      return true
+    end
+    h = waits[h.co]
+  end
+  return false
+end
+
+---@param name? string
+---@param fn async fun(...): ...
+---@param holder? pep.Holder made beforehand, so a wait on it can be recorded first
+---@param ... any
+---@return vim.async.Task
+local function make(name, fn, holder, ...)
+  holder = holder or {}
+  local task = name and async.run(name, tracked(holder, fn), ...) or async.run(tracked(holder, fn), ...)
+  holders[task] = holder
+  return task
+end
+
+--- A top-level task, started now: owned by nobody, so closing whatever created it does
+--- not close it. Created from a plain coroutine, because vim.async makes a task created
+--- inside another task its child, and :detach() would only start it a tick later.
+---@param name string
+---@param fn async fun(...): ...
+---@param ... any
+---@return vim.async.Task
+function M.spawn(name, fn, ...)
+  return M.spawn_as(nil, name, fn, ...)
+end
+
+---@param holder? pep.Holder
+---@param name string
+---@param fn async fun(...): ...
+---@param ... any
+---@return vim.async.Task
+function M.spawn_as(holder, name, fn, ...)
+  local args = vim.F.pack_len(...)
+  local co = coroutine.create(function()
+    return make(name, fn, holder, vim.F.unpack_len(args))
+  end)
+  local ok, task = coroutine.resume(co)
+  if not ok then
+    error(task, 0)
+  end
+  return task
+end
+
+--- A top-level task whose handle exists before `fn` starts. spawn() runs `fn` at once,
+--- before it can return the handle, so a memo slot filled from its result is still empty
+--- for anything `fn` calls on the way: a plugin's load that, through a config and a
+--- require(), asks for that same plugin's load. `store` gets the handle first; then `fn`
+--- runs, and the handle ends as `fn` does. Closing the handle does not stop `fn`.
+---@param name string
+---@param store fun(handle: vim.async.Task)
+---@param fn async fun(...): ...
+---@param ... any
+---@return vim.async.Task
+function M.future(name, store, fn, ...)
+  local resolve, early
+  local handle = M.spawn(
+    name,
+    ---@async
+    function()
+      local r = vim.F.pack_len(async.await(function(cb) ---@param cb fun(...: any)
+        if early then
+          return cb(vim.F.unpack_len(early))
+        end
+        resolve = cb
+      end))
+      if not r[1] then
+        error(r[2], 0)
+      end
+      return unpack(r, 2, r.n)
+    end
+  )
+  store(handle)
+  -- The handle waits on the worker, for closes_cycle(): recorded before the worker runs,
+  -- since a cycle can close while it is still starting.
+  local worker_holder = {}
+  waits[holders[handle].co] = worker_holder
+  local worker = M.spawn_as(worker_holder, name, fn, ...)
+  worker:on_complete(function(err, ...)
+    local r = err == nil and vim.F.pack_len(true, ...) or vim.F.pack_len(false, err)
+    if resolve then
+      resolve(vim.F.unpack_len(r))
+    else
+      early = r
+    end
+  end)
+  return handle
+end
+
+--- A task owned by the one running now: it starts at that one's next await, and is
+--- closed with it. For the parts of one job, such as a load's config and after.
+---@param name string
+---@param fn async fun(...): ...
+---@param ... any
+---@return vim.async.Task
+function M.child(name, fn, ...)
+  return make(name, fn, nil, ...)
+end
+
+--- Await a task, or a callback-style function the way vim.async.await takes one. A task
+--- pep made is checked for a cycle first, and raises M.CYCLE instead of deadlocking.
+---@async
+---@param ... any a task, or (fn) / (argc, fn, ...)
+---@return any ...
+function M.await(...)
+  local t = ...
+  if type(t) ~= 'table' or not holders[t] then
+    return async.await(...)
+  end
+  if t:completed() then
+    return async.await(t)
+  end
+  if closes_cycle(t) then
+    error(M.CYCLE, 0)
+  end
+  local me = running()
+  waits[me] = holders[t]
+  local r = vim.F.pack_len(async.pawait(t))
+  waits[me] = nil
+  if not r[1] then
+    error(r[2], 0)
+  end
+  return unpack(r, 2, r.n)
+end
+
+--- Protected await(): ok first, then the results or the error.
+---@async
+---@param ... any
+---@return boolean ok, any ...
+function M.pawait(...)
+  local args = vim.F.pack_len(...)
+  return pcall(
+    ---@async
+    function()
+      return M.await(vim.F.unpack_len(args))
+    end
+  )
+end
+
+--- Whether waiting on `t` from here would wait on ourselves.
+---@param t vim.async.Task
+---@return boolean
+function M.cycle(t)
+  return closes_cycle(t)
+end
+
+---@param t vim.async.Task finished
+---@return boolean ok
+---@return any ...
+local function results(t)
+  local r
+  t:on_complete(function(err, ...)
+    r = err == nil and vim.F.pack_len(true, ...) or vim.F.pack_len(false, err)
+  end)
+  return unpack(r, 1, r.n)
+end
+
+--- A finished task's results, without waiting: ok first. Nothing for one still running.
+---@param t vim.async.Task
+---@return boolean? ok nil while it runs
+---@return any ...
+function M.result(t)
+  if not t:completed() then
+    return nil
+  end
+  return results(t)
+end
+
+--- The one blocking wait: pump the event loop until the task ends. Only pep.load() calls
+--- it (tests/cases/invariants.lua holds that); everything else awaits or reports.
+--- Protected: ok first.
+---@param t vim.async.Task
+---@param timeout? integer ms, default M.block_timeout
+---@return boolean ok, any ...
+function M.block(t, timeout)
+  if t:completed() then
+    return results(t)
+  end
+  if vim.in_fast_event() then
+    return false, 'cannot wait in a fast event'
+  end
+  if closes_cycle(t) then
+    return false, M.CYCLE
+  end
+  local me = running()
+  waits[me] = holders[t]
+  local r = vim.F.pack_len(t:pwait(timeout or M.block_timeout))
+  waits[me] = nil
+  return unpack(r, 1, r.n)
+end
+
+--- Get back on the main loop, where the editor's state may be touched. Free when
+--- already there: only a fast event (a libuv callback) costs a tick.
+---@async
+function M.main()
+  if vim.in_fast_event() then
+    async.await(1, vim.schedule)
+  end
+end
+
+--- Let the editor run: resume on the next turn of the event loop.
+---@async
+function M.tick()
+  async.await(1, vim.schedule)
+end
+
+--- Run a command and wait for it, back on the main loop. A command that cannot start
+--- (no such program, its cwd gone) ends with code -1 and the reason as stderr, rather
+--- than raising. Closing the task waiting here kills the command.
+---@async
+---@param cmd string[]
+---@param opts? vim.SystemOpts
+---@return vim.SystemCompleted
+function M.system(cmd, opts)
+  local r = async.await(function(done)
+    local ok, obj = pcall(vim.system, cmd, opts or {}, done)
+    if not ok then
+      done({ code = -1, signal = 0, stdout = '', stderr = tostring(obj) })
+      return
+    end
+    return {
+      close = function(_, cb)
+        if not obj:is_closing() then
+          obj:kill('sigterm')
+        end
+        if cb then
+          cb()
+        end
+      end,
+      is_closing = function()
+        return obj:is_closing()
+      end,
+    }
+  end) --[[@as vim.SystemCompleted]]
+  M.main()
+  return r
+end
+
+-- One vim.pack call at a time: vim.pack waits for git with vim.wait, so timers and
+-- callbacks run meanwhile, and none of them may call vim.pack again until it returns.
+local disk = async.semaphore(1)
+
+--- Whether a vim.pack call is running now, or waiting its turn.
+---@type integer
+M.pack_busy = 0
+
+--- Call `fn` (vim.pack.add, update, del or get), one at a time, and return what it
+--- returns. From a plain coroutine: vim.async makes a task created inside a pep task that
+--- task's child, and vim.pack's own task must not be one, or closing pep's would cancel a
+--- clone. With the lock free nothing yields, so a call at startup costs no tick.
+--- Protected: ok first.
+---@async
+---@param fn function
+---@param ... any
+---@return boolean ok, any ...
+function M.pack(fn, ...)
+  local args = vim.F.pack_len(...)
+  M.pack_busy = M.pack_busy + 1
+  -- Closing the task while it waits its turn raises here.
+  local got, err = pcall(disk.acquire, disk)
+  if not got then
+    M.pack_busy = M.pack_busy - 1
+    return false, err
+  end
+  local co = coroutine.create(function()
+    return pcall(fn, vim.F.unpack_len(args))
+  end)
+  -- resume's ok, then pcall's ok and fn's results.
+  local r = vim.F.pack_len(coroutine.resume(co))
+  disk:release()
+  M.pack_busy = M.pack_busy - 1
+  if not r[1] then
+    return false, r[2]
+  end
+  return unpack(r, 2, r.n)
+end
+
+---@type table<string, vim.async.Semaphore>
+local repos = {}
+
+--- A lock on one repo: two fetches in one repo race for its refs, and vim.pack's loses
+--- quietly. A check holds it while it fetches, an update while vim.pack moves the repo.
+---@param name string
+---@return vim.async.Semaphore
+function M.repo(name)
+  repos[name] = repos[name] or async.semaphore(1)
+  return repos[name]
+end
+
+--- Hold the locks of several repos, in a fixed order so two callers never deadlock, and
+--- run `fn`.
+---@async
+---@param names string[]
+---@param fn async fun(): ...
+---@return any ...
+function M.with_repos(names, fn)
+  local sorted = vim.list_slice(names)
+  table.sort(sorted)
+  local held = {}
+  local r = vim.F.pack_len(pcall(
+    ---@async
+    function()
+      for _, name in ipairs(sorted) do
+        M.repo(name):acquire()
+        held[#held + 1] = name
+      end
+      return fn()
+    end
+  ))
+  for _, name in ipairs(held) do
+    M.repo(name):release()
+  end
+  if not r[1] then
+    error(r[2], 0)
+  end
+  return unpack(r, 2, r.n)
+end
+
+--- Wait for an autocmd event to fire once. Closing the waiting task removes the autocmd.
+---@async
+---@param event string
+---@param opts? vim.api.keyset.create_autocmd
+---@return vim.api.keyset.create_autocmd.callback_args
+function M.event(event, opts)
+  local args = async.await(function(done)
+    local id = vim.api.nvim_create_autocmd(
+      event,
+      vim.tbl_extend('force', opts or {}, {
+        once = true,
+        callback = function(args)
+          done(args)
+        end,
+      })
+    )
+    return {
+      close = function(_, cb)
+        pcall(vim.api.nvim_del_autocmd, id)
+        if cb then
+          cb()
+        end
+      end,
+    }
+  end)
+  return args --[[@as vim.api.keyset.create_autocmd.callback_args]]
+end
+
+-- Files ----------------------------------------------------------------------------
+-- libuv's own file calls, awaited: the task yields while the disk works. Each ends in a
+-- fast event, so these that return to you call main() first; the raw ones do not, for
+-- several calls in a row.
+--
+-- Until VimEnter they do not yield. No event loop turns before it (Neovim starts its
+-- loop after), so a task that yields during init.lua resumes only after VimEnter and the
+-- first draw: setup() would register nothing in time for init.lua, VimEnter autocmds, or
+-- a session that restores options naming your plugins. The disk is read on the spot then,
+-- with nothing else that could have run meanwhile. Still no Task:wait(): nothing blocks.
+
+local uv = vim.uv
+
+-- vim.async.await, typed for libuv's calls, whose overloads its generics cannot follow.
+local uv_await = async.await --[[@as async fun(argc: integer, fn: function, ...: any): any, any]]
+
+--- A libuv file call, as its callback would get it: err, then the result. Awaited once
+--- the loop runs; before VimEnter, called on the spot.
+---@async
+---@param argc integer where the callback goes
+---@param fn function
+---@param ... any
+---@return any err, any result
+local function fs(argc, fn, ...)
+  if vim.v.vim_did_enter == 0 and not vim.in_fast_event() then
+    local res, err = fn(...)
+    return err, res
+  end
+  return uv_await(argc, fn, ...)
+end
+
+---@async
+---@param path string
+---@return string? text nil when it cannot be read
+local function read_raw(path)
+  local _, fd = fs(4, uv.fs_open, path, 'r', 438)
+  if not fd then
+    return nil
+  end
+  local _, stat = fs(2, uv.fs_fstat, fd)
+  local _, data = fs(4, uv.fs_read, fd, stat and stat.size or 0, 0)
+  fs(2, uv.fs_close, fd)
+  return data
+end
+
+--- Read a file. nil when it is not there or cannot be read.
+---@async
+---@param path string
+---@return string?
+function M.read(path)
+  local text = read_raw(path)
+  M.main()
+  return text
+end
+
+--- Read several files, in order, with one trip back to the main loop.
+---@async
+---@param paths string[]
+---@return (string|false)[] texts false for one that cannot be read
+function M.read_all(paths)
+  local out = {}
+  for i, path in ipairs(paths) do
+    out[i] = read_raw(path) or false
+  end
+  M.main()
+  return out
+end
+
+--- Write a file whole, making its folder first.
+---@async
+---@param path string
+---@param text string
+---@return boolean ok
+function M.write(path, text)
+  return M.append(path, text, 'w')
+end
+
+--- Add to the end of a file, making it and its folder first.
+---@async
+---@param path string
+---@param text string
+---@param flags? string 'a', or 'w' to write it whole
+---@return boolean ok
+function M.append(path, text, flags)
+  M.main()
+  vim.fn.mkdir(vim.fs.dirname(path), 'p')
+  local _, fd = fs(4, uv.fs_open, path, flags or 'a', 420)
+  local ok = false
+  if fd then
+    local err = fs(4, uv.fs_write, fd, text, -1)
+    ok = err == nil
+    fs(2, uv.fs_close, fd)
+  end
+  M.main()
+  return ok
+end
+
+--- What is at `path`, or nil.
+---@async
+---@param path string
+---@return uv.fs_stat.result?
+function M.stat(path)
+  local _, st = fs(2, uv.fs_stat, path)
+  M.main()
+  return st
+end
+
+--- The path with links resolved, or nil when it is not there.
+---@async
+---@param path string
+---@return string?
+function M.realpath(path)
+  local _, real = fs(2, uv.fs_realpath, path)
+  M.main()
+  return real
+end
+
+--- Every file under `dir` whose name ends in `suffix`, however deep, sorted. Hidden
+--- names are skipped, as a glob skips them; links are followed, 30 folders deep at most.
+---@async
+---@param dir string
+---@param suffix string
+---@return string[]
+function M.files(dir, suffix)
+  local out = {}
+  ---@async
+  local function walk(d, depth)
+    local _, h = fs(2, uv.fs_scandir, d)
+    while h do
+      local name, kind = uv.fs_scandir_next(h)
+      if not name then
+        break
+      end
+      local path = d .. '/' .. name
+      if name:sub(1, 1) ~= '.' and (kind == 'link' or kind == nil) then
+        local _, st = fs(2, uv.fs_stat, path)
+        kind = st and st.type
+      end
+      if name:sub(1, 1) == '.' then
+        kind = nil
+      end
+      if kind == 'directory' and depth < 30 then
+        walk(path, depth + 1)
+      elseif kind == 'file' and name:sub(-#suffix) == suffix then
+        out[#out + 1] = path
+      end
+    end
+  end
+  walk(dir, 0)
+  table.sort(out)
+  M.main()
+  return out
+end
+
+-- Whether UIEnter has fired: pep loads during init.lua, before it can.
+local ui_entered = false
+vim.api.nvim_create_autocmd('UIEnter', {
+  once = true,
+  callback = function()
+    ui_entered = true
+  end,
+})
+
+--- Wait until startup is over: until the UI is up when one is coming, else until VimEnter.
+--- Returns at once when that has happened already, as it may have by the time a task
+--- that read files on the way gets here.
+---@async
+---@param ui boolean whether a UI is coming
+function M.entered(ui)
+  if ui then
+    if not ui_entered and not (vim.v.vim_did_enter == 1 and #vim.api.nvim_list_uis() > 0) then
+      M.event('UIEnter')
+    end
+  elseif vim.v.vim_did_enter == 0 then
+    M.event('VimEnter')
+  end
+end
+
+--- Call a callback-style function that ends by calling `done(...)`, and wait for it:
+--- a build's `function(p, done)`, or a yes or no someone asks their own way.
+---@async
+---@param fn fun(done: fun(...))
+---@return any ...
+function M.callback(fn)
+  return async.await(function(done)
+    local called = false
+    fn(function(...)
+      if not called then
+        called = true
+        done(...)
+      end
+    end)
+  end)
+end
+
+return M

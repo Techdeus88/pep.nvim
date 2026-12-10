@@ -1,0 +1,751 @@
+-- vim.pack owns the disk: install, lockfile, update, delete. Every call pep makes to
+-- vim.pack goes through here, one at a time and outside pep's tasks (async.pack), and
+-- this is the only place that listens to PackChangedPre and PackChanged. Their handlers
+-- update pep's state first and emit on the bus after, so subscribers see it settled.
+
+local async = require('pep.async')
+local events = require('pep.events')
+local progress = require('pep.progress')
+local state = require('pep.state')
+
+local api, uv = vim.api, vim.uv
+
+local M = {}
+
+-- Where vim.pack keeps plugins.
+M.dir = vim.fs.joinpath(vim.fn.stdpath('data') --[[@as string]], 'site', 'pack', 'core', 'opt')
+
+-- The first vim.pack call of a session reads the lockfile and installs what it lists,
+-- with vim.pack's own confirm prompt. Only pep's add() may be that call.
+local synced = false
+-- Set while add() runs: builds of what it installs start once it returns, since a
+-- plugin's own code may need what its build makes.
+local adding = false
+---@type pep.Plugin[]
+local queue = {}
+
+--- Where a plugin is, or will be once installed.
+---@param p pep.Plugin
+---@return string
+function M.path_of(p)
+  return p.dir or vim.fs.joinpath(M.dir, p.name)
+end
+
+--- Whether pep keeps `name` itself: pep or one of its extensions.
+---@param name string
+---@return boolean
+local function kept(name)
+  local keep = package.loaded['pep.keep']
+  return keep ~= nil and keep.kept[name] ~= nil
+end
+
+--- Whether vim.pack can be called now: pep has made the first call, and none runs.
+---@return boolean
+function M.idle()
+  return synced and async.pack_busy == 0
+end
+
+--- Whether a vim.pack call is running now, or waiting its turn.
+---@return boolean
+function M.busy()
+  return async.pack_busy > 0
+end
+
+--- A vim.pack call, framed by PackOpPre and PackOp, with git's progress on each row for
+--- installs and updates.
+---@async
+---@param op 'add'|'update'|'del'|'get'
+---@param names? string[]
+---@param fn function
+---@return boolean ok, any result
+local function call(op, names, fn, ...)
+  if op ~= 'add' and not synced then
+    return false, 'vim.pack is not set up yet: pep has not added plugins this session'
+  end
+  if events.has('PackOpPre') then
+    events.emit('PackOpPre', { op = op, names = names })
+  end
+  local start = uv.hrtime()
+  local watch = op == 'add' or op == 'update'
+  local ok, res = async.pack(function(...)
+    -- Its git commands report how far they are, on each plugin's row.
+    local restore = watch and progress.watch()
+    local r = vim.F.pack_len(pcall(fn, ...))
+    if restore then
+      restore()
+    end
+    if not r[1] then
+      error(r[2], 0)
+    end
+    return unpack(r, 2, r.n)
+  end, ...)
+  if events.has('PackOp') then
+    local err = not ok and tostring(res) or nil
+    events.emit('PackOp', { op = op, names = names, ok = ok, ms = (uv.hrtime() - start) / 1e6, err = err })
+  end
+  return ok, res
+end
+
+--- Swallow what vim.pack says until the returned function runs. Through the messages
+--- feature when it is there, which already stands between vim.pack and Neovim.
+---@return fun()
+local function mute()
+  local msgs = package.loaded['pep.features.messages']
+  if msgs then
+    return msgs.mute()
+  end
+  local echo, notify = api.nvim_echo, vim.notify
+  local function on_echo(chunks, history, o)
+    if type(o) == 'table' and o.source == 'vim.pack' then
+      return 0
+    end
+    return echo(chunks, history, o)
+  end
+  local function on_notify(msg, ...)
+    if type(msg) == 'string' and msg:find('^vim%.pack') then
+      return
+    end
+    return notify(msg, ...)
+  end
+  api.nvim_echo, vim.notify = on_echo, on_notify
+  return function()
+    if api.nvim_echo == on_echo then
+      api.nvim_echo = echo
+    end
+    if vim.notify == on_notify then
+      vim.notify = notify
+    end
+  end
+end
+
+--- A vim.pack call pep makes for itself: no events, no progress on a row, and nothing
+--- vim.pack says reaches you.
+---@async
+---@param fn function
+---@return boolean ok, any result
+function M.quiet(fn, ...)
+  local unmute
+  local ok, res = async.pack(function(...)
+    unmute = mute()
+    return fn(...)
+  end, ...)
+  -- vim.pack schedules its progress reports, the last one after the call returns.
+  async.tick()
+  if unmute then
+    unmute()
+  end
+  return ok, res
+end
+
+--- A copy of `v` that Neovim's API can convert. vim.pack sends each spec through
+--- autocmd event data, which refuses a table with both list items and named fields
+--- (a lazy-style key such as { 'gx', fn, desc = '...' }), cycles and userdata. Such a
+--- table keeps its list items under "1", "2", ...; what cannot cross becomes text.
+---@param v any
+---@param seen? table<table, true>
+---@return any
+function M.portable(v, seen)
+  local t = type(v)
+  if t == 'userdata' or t == 'thread' then
+    return tostring(v)
+  elseif t ~= 'table' then
+    return v
+  end
+  seen = seen or {}
+  if seen[v] then
+    return '<cycle>'
+  end
+  seen[v] = true
+  local list, dict = true, true
+  for k in pairs(v) do
+    list = list and type(k) == 'number' and k >= 1 and k % 1 == 0
+    dict = dict and type(k) == 'string'
+  end
+  local out = {}
+  for k, x in pairs(v) do
+    local tx = type(x)
+    if tx == 'table' then
+      x = M.portable(x, seen)
+    elseif tx == 'userdata' or tx == 'thread' then
+      x = tostring(x)
+    end
+    out[(list or dict) and k or tostring(k)] = x
+  end
+  seen[v] = nil
+  return out
+end
+
+-- lockfile ------------------------------------------------------------------
+
+--- vim.pack's lockfile: the 'packlockfile' option, or the fixed path of Neovim 0.12.
+---@return string
+function M.lockfile()
+  if vim.fn.exists('+packlockfile') == 1 then
+    return vim.go.packlockfile
+  end
+  return vim.fs.joinpath(vim.fn.stdpath('config') --[[@as string]], 'nvim-pack-lock.json')
+end
+
+---@async
+---@param path string
+---@return table?
+local function read_json(path)
+  local text = async.read(path)
+  if not text then
+    return
+  end
+  local ok, res = pcall(vim.json.decode, text)
+  return ok and type(res) == 'table' and res or nil
+end
+
+--- The commit the lockfile records for each plugin.
+---@async
+---@return table<string, string>
+function M.locked()
+  local lock = read_json(M.lockfile())
+  local res = {}
+  for name, l in pairs(lock and type(lock.plugins) == 'table' and lock.plugins or {}) do
+    res[name] = type(l) == 'table' and l.rev or nil
+  end
+  return res
+end
+
+--- Plugins the lockfile lists that are not on disk. The first vim.pack.add of a
+--- session installs these, whatever it was asked to add.
+---@async
+---@return string[]
+function M.locked_missing()
+  local lock = read_json(M.lockfile())
+  local res = {}
+  for name in pairs(lock and type(lock.plugins) == 'table' and lock.plugins or {}) do
+    if not uv.fs_stat(vim.fs.joinpath(M.dir, name)) then
+      res[#res + 1] = name
+    end
+  end
+  table.sort(res)
+  return res
+end
+
+--- Give plugins that are not installed yet the commit lazy-lock.json records, by
+--- writing it to vim.pack's lockfile, which the first vim.pack.add installs from.
+--- A plugin on disk or in the lockfile already is left alone.
+---@async
+---@param plugins pep.Plugin[]
+---@return string[] names taken from lazy-lock.json
+function M.import_lazy_lock(plugins)
+  local path = vim.fs.joinpath(vim.fn.stdpath('config') --[[@as string]], 'lazy-lock.json')
+  if synced or not async.stat(path) then
+    return {}
+  end
+  local file = M.lockfile()
+  local lazy, lock = read_json(path) or {}, read_json(file) or {}
+  if type(lock.plugins) ~= 'table' then
+    lock.plugins = {}
+  end
+  local names = {}
+  for _, p in ipairs(plugins) do
+    local l = lazy[p.name]
+    local commit = type(l) == 'table' and l.commit
+    if
+      not p.dir
+      and type(commit) == 'string'
+      and commit:find('^%x+$')
+      and lock.plugins[p.name] == nil
+      and not uv.fs_stat(vim.fs.joinpath(M.dir, p.name))
+    then
+      lock.plugins[p.name] = { src = p.src, rev = commit }
+      names[#names + 1] = p.name
+    end
+  end
+  if #names > 0 then
+    async.write(file, vim.json.encode(lock, { indent = '  ', sort_keys = true }) .. '\n')
+  end
+  return names
+end
+
+-- add -----------------------------------------------------------------------
+
+--- Hand plugins to vim.pack: it installs what is missing and tracks them all. Nothing is
+--- loaded: vim.pack only tells pep where each one is. The first call also hands over pep
+--- and its extensions, and installs what the lockfile lists.
+---@async
+---@param plugins pep.Plugin[]
+---@param confirm? boolean|'no' ask before installing, vim.pack's prompt; 'no': answered, with no
+---@return pep.Plugin[] failed not on disk afterwards
+function M.add(plugins, confirm)
+  -- Only vim.pack's own fields: it deep-copies every spec, and `data` holds functions.
+  local specs, names = {}, {}
+  for _, p in ipairs(plugins) do
+    if p.dir then
+      local stat = uv.fs_stat(p.dir)
+      p.path = stat and stat.type == 'directory' and p.dir or nil
+    else
+      -- With its pep fields in `data`, so vim.pack.get() and PackChanged carry them too.
+      specs[#specs + 1] = { src = p.src, name = p.name, version = p.version, data = M.portable(p.data) }
+      names[#names + 1] = p.name
+    end
+  end
+  -- pep and its extensions go with the first: vim.pack then tracks them, unannounced.
+  local keep = not synced and package.loaded['pep.keep']
+  for _, s in ipairs(keep and keep.specs() or {}) do
+    specs[#specs + 1] = s
+  end
+  local err
+  if #specs > 0 or not synced then
+    adding = true
+    local ok
+    ok, err = call('add', names, function()
+      -- A no pep already got: vim.pack's prompt gets it too, and takes its own way out.
+      local prompt = rawget(vim.fn, 'confirm')
+      if confirm == 'no' then
+        ---@diagnostic disable-next-line: duplicate-set-field
+        vim.fn.confirm = function()
+          return 2
+        end
+      end
+      local r = vim.F.pack_len(pcall(vim.pack.add, specs, {
+        confirm = confirm == 'no' or confirm --[[@as boolean?]],
+        load = function(d)
+          local p = state.plugins[d.spec.name]
+          if p and not p.dir then
+            p.path = d.path
+          end
+        end,
+      }))
+      -- Back to how it was: absent, so vim.fn makes it again, or what a test or you set.
+      rawset(vim.fn, 'confirm', prompt)
+      synced = true
+      if not r[1] then
+        error(r[2], 0)
+      end
+    end)
+    adding = false
+    err = not ok and err or nil
+  end
+
+  local failed, rerun = {}, {}
+  for _, p in ipairs(plugins) do
+    if p.activity == 'installing' then
+      state.activity(p, nil)
+    end
+    -- vim.pack skips the load callback for a plugin it already added this session.
+    if not p.path and not p.dir then
+      local path = vim.fs.joinpath(M.dir, p.name)
+      p.path = uv.fs_stat(path) and path or nil
+    end
+    if not p.path then
+      failed[#failed + 1] = p
+    elseif p.data.build and require('pep.build').interrupted(p) then
+      -- Its last build was cut off by quitting: again once the UI is up.
+      rerun[#rerun + 1] = p
+    end
+  end
+  if #failed > 0 then
+    local list = vim.tbl_map(function(p)
+      return p.name
+    end, failed)
+    local msg = ('not installed: %s'):format(table.concat(list, ', '))
+    events.report(err and (msg .. '\n' .. tostring(err)) or msg, vim.log.levels.ERROR)
+  end
+
+  local build = require('pep.build')
+  local q = queue
+  queue = {}
+  for _, p in ipairs(q) do
+    build.start(p)
+  end
+  for _, p in ipairs(rerun) do
+    build.start(p, { when_ui = true })
+  end
+  return failed
+end
+
+-- update --------------------------------------------------------------------
+
+--- The names of the plugins a kind of change reached while `fn` ran, in order.
+---@async
+---@param kind 'update'|'delete'
+---@param fn async fun(): boolean, any
+---@return string[] reached, boolean ok, any err
+local function reaching(kind, fn)
+  local reached = {}
+  local off = events.on('Pack', function(d)
+    if d.kind == kind then
+      reached[#reached + 1] = d.name
+    end
+  end)
+  local ok, res = fn()
+  off()
+  return reached, ok, res
+end
+
+---@param names string[]
+---@param reached string[]
+---@return string[] those of `names` not in `reached`
+local function missed(names, reached)
+  return vim.tbl_filter(function(name)
+    return not vim.list_contains(reached, name)
+  end, names)
+end
+
+local log_file = vim.fs.joinpath(vim.fn.stdpath('log') --[[@as string]], 'nvim-pack.log')
+
+---@return integer
+local function log_size()
+  local stat = uv.fs_stat(log_file)
+  return stat and stat.size or 0
+end
+
+--- The plugins a forced update could not move. vim.pack returns fine and says so only in
+--- its log: under `# Error`, in what it appended after byte `from`.
+---@param from integer
+---@return string[]
+local function update_errors(from)
+  local f = io.open(log_file, 'rb')
+  if not f then
+    return {}
+  end
+  f:seek('set', from)
+  local text = f:read('*a') or ''
+  f:close()
+  local names, section = {}, nil
+  for line in vim.gsplit(text, '\n', { plain = true }) do
+    if line:find('^# ') or line:find('^=') then
+      section = line:match('^# (%S+)')
+    elseif section == 'Error' then
+      names[#names + 1] = line:match('^## (%S+)')
+    end
+  end
+  return names
+end
+
+-- vim.pack holds Neovim while it updates. Four plugins hold it hardly longer than one.
+local batch = 4
+
+--- Apply an update and say how it ended. Offline it goes a batch at a time, and lets the
+--- editor run between them.
+---@async
+---@param asked string[] the plugins it is about
+---@param names? string[] as given to M.update
+---@param all? string[] what vim.pack gets
+---@param opts vim.pack.keyset.update
+---@return boolean ok, any err of the first call that failed
+local function apply(asked, names, all, opts)
+  local start, logged = uv.hrtime(), log_size()
+  local updated, failed = {}, {}
+  local pending = opts.offline and all or nil
+  local first_ok, first_err = true, nil
+  events.emit('Updating', { names = asked })
+  local from = 1
+  repeat
+    local last = from + batch - 1
+    local these = pending and vim.list_slice(pending, from, last) or all
+    local reached, ok, err = reaching(
+      'update',
+      ---@async
+      function()
+        return call('update', pending and these or names, vim.pack.update, these, opts)
+      end
+    )
+    vim.list_extend(updated, reached)
+    if not ok then
+      first_ok, first_err = first_ok and false, first_err or err
+      -- Without names a plugin with nothing new is not a failure; with them, it is.
+      vim.list_extend(failed, names and missed(these or {}, reached) or {})
+      if pending then
+        events.report(('update failed: %s'):format(err), vim.log.levels.ERROR)
+      end
+    end
+    local more = pending and last < #pending
+    if more then
+      if events.has('Progress') then
+        events.emit('Progress', { title = 'Applying updates', done = last, total = #pending, status = 'running' })
+      end
+      async.tick()
+    end
+    from = last + 1
+  until not more
+
+  for _, name in ipairs(update_errors(logged)) do
+    if not vim.list_contains(failed, name) then
+      failed[#failed + 1] = name
+    end
+  end
+  local restart = vim.iter(updated):any(function(name)
+    local p = state.plugins[name]
+    return p ~= nil and p.state == 'loaded'
+  end)
+  local d = {
+    names = asked,
+    updated = updated,
+    failed = failed,
+    total = names and #names or #updated + #failed,
+    ms = (uv.hrtime() - start) / 1e6,
+    restart = restart,
+  }
+  events.emit('Updated', d)
+  events.report(require('pep.ops').summary('update', d))
+  return first_ok, first_err
+end
+
+--- Every plugin vim.pack has, less what pep keeps itself.
+---@async
+---@param names? string[]
+---@return string[]? nil: every one
+local function without_kept(names)
+  local keep = package.loaded['pep.keep']
+  if not (keep and next(keep.kept)) then
+    return names
+  end
+  local all = names
+  if not all then
+    local ok, list = call('get', nil, vim.pack.get, nil, { info = false })
+    all = ok and vim.tbl_map(function(d)
+      return d.spec.name
+    end, list) or nil
+  end
+  return all and vim.tbl_filter(function(name)
+    return not kept(name)
+  end, all)
+end
+
+--- vim.pack.update through pep, so the bus sees it. One that applies without the review
+--- tab is framed by Updating and Updated, and says how it ended; a review tab and a
+--- restore from the lockfile are not. While a check fetches a repo it updates, it waits
+--- for that fetch on the repo's lock.
+---@async
+---@param names? string[]
+---@param opts? vim.pack.keyset.update
+---@return boolean ok, any err
+function M.update(names, opts)
+  opts = opts or {}
+  local all = without_kept(names)
+  local repos = all or vim.tbl_map(function(p)
+    return p.name
+  end, state.list)
+  return async.with_repos(
+    repos,
+    ---@async
+    function()
+      if not opts.force or opts.target == 'lockfile' then
+        return call('update', names, vim.pack.update, all, opts)
+      end
+      local asked = names
+        or vim.tbl_map(
+          function(p)
+            return p.name
+          end,
+          vim.tbl_filter(function(p)
+            return p.path ~= nil and not p.dir
+          end, state.list)
+        )
+      return apply(asked, names, all, opts)
+    end
+  )
+end
+
+-- del, get ------------------------------------------------------------------
+
+--- vim.pack.del through pep. vim.pack fires PackChangedPre for every plugin named but
+--- PackChanged only for those it deleted, so the rest stop "deleting" here.
+---@async
+---@param names string[]
+---@param opts? vim.pack.keyset.del
+---@return boolean ok, any err
+function M.del(names, opts)
+  local start = uv.hrtime()
+  events.emit('Deleting', { names = names })
+  local deleted, ok, res = reaching(
+    'delete',
+    ---@async
+    function()
+      return async.with_repos(
+        names,
+        ---@async
+        function()
+          return call('del', names, vim.pack.del, names, opts)
+        end
+      )
+    end
+  )
+  for _, name in ipairs(names) do
+    local p = state.plugins[name]
+    if p and p.activity == 'deleting' then
+      state.activity(p, nil)
+    end
+  end
+  local d = { names = names, deleted = deleted, failed = missed(names, deleted), ms = (uv.hrtime() - start) / 1e6 }
+  events.emit('Deleted', d)
+  if #deleted > 0 then
+    events.report(require('pep.ops').summary('delete', d))
+  end
+  return ok, res
+end
+
+--- vim.pack.get through pep.
+---@async
+---@param names? string[]
+---@param opts? vim.pack.keyset.get
+---@return boolean ok, vim.pack.PlugData[]|string result
+function M.get(names, opts)
+  return call('get', names, vim.pack.get, names, opts)
+end
+
+--- Whether `path` is pep's own folder, links resolved: a clean never deletes it.
+---@param path string
+---@return boolean
+local function is_own(path)
+  local pep = package.loaded['pep']
+  local own = pep and pep.own_dir
+  if not own then
+    return false
+  end
+  return (uv.fs_realpath(path) or path) == (uv.fs_realpath(own) or own)
+end
+
+---@class pep.Orphan a plugin vim.pack has on disk that no spec names
+---@field name string
+---@field src string
+---@field path string
+---@field rev? string
+
+--- Plugins vim.pack has on disk that no spec of this session names: what a clean deletes.
+---@async
+---@return pep.Orphan[]
+function M.orphans()
+  local ok, list = M.get(nil, { info = false })
+  local res = {}
+  for _, d in ipairs(ok and type(list) == 'table' and list or {}) do
+    if not d.active and not state.plugins[d.spec.name] and not kept(d.spec.name) and not is_own(d.path) then
+      res[#res + 1] = { name = d.spec.name, src = d.spec.src, path = d.path, rev = d.rev }
+    end
+  end
+  return res
+end
+
+-- rev -----------------------------------------------------------------------
+
+--- The commit a ref names in the git dir: its loose ref file, else packed-refs.
+---@param git string the .git directory
+---@param ref string such as refs/heads/main
+---@return string?
+local function resolve_ref(git, ref)
+  local f = io.open(vim.fs.joinpath(git, ref))
+  if f then
+    local line = f:read('*l') or ''
+    f:close()
+    if line:match('^%x+$') then
+      return line
+    end
+  end
+  f = io.open(vim.fs.joinpath(git, 'packed-refs'))
+  if not f then
+    return nil
+  end
+  for line in f:lines() do
+    local sha, name = line:match('^(%x+) (.+)$')
+    if name == ref then
+      f:close()
+      return sha
+    end
+  end
+  f:close()
+  return nil
+end
+
+--- The plugin's checked-out commit, read from `.git/HEAD` once and kept until it changes.
+---@param p pep.Plugin
+---@return string?
+function M.rev(p)
+  if p.rev == nil and p.path then
+    local git = vim.fs.joinpath(p.path, '.git')
+    local f = io.open(vim.fs.joinpath(git, 'HEAD'))
+    if f then
+      local line = f:read('*l') or ''
+      f:close()
+      local ref = line:match('^ref: (.+)$')
+      p.rev = ref and resolve_ref(git, ref) or line:match('^%x+$')
+    end
+  end
+  return p.rev
+end
+
+-- The only PackChangedPre and PackChanged handlers --------------------------
+
+--- The record vim.pack's change is about. A clone left from before a plugin became
+--- local is not that plugin.
+---@param name string
+---@return pep.Plugin?
+local function record(name)
+  local p = state.plugins[name]
+  return p and not p.dir and p or nil
+end
+
+local group = api.nvim_create_augroup('pep_disk', { clear = true })
+local activities = { install = 'installing', update = 'updating', delete = 'deleting' }
+
+---@param d vim.event.packchanged.data
+---@param p? pep.Plugin
+local function payload(d, p)
+  return { kind = d.kind, name = d.spec.name, plugin = p, spec = d.spec, path = d.path }
+end
+
+api.nvim_create_autocmd('PackChangedPre', {
+  group = group,
+  callback = function(ev)
+    local d = ev.data
+    -- What pep keeps itself changes unannounced.
+    if kept(d.spec.name) then
+      return
+    end
+    local p = record(d.spec.name)
+    if p then
+      state.activity(p, activities[d.kind])
+    end
+    if events.has('PackPre') then
+      events.emit('PackPre', payload(d, p))
+    end
+  end,
+})
+
+-- vim.pack reports each plugin as it ends, and holds PackChanged for the whole batch:
+-- from its report on, a plugin is done installing, and leaves `installing` for its row.
+events.on('Progress', function(d)
+  local p = adding and d.name and d.title and d.title:find('^Installing') and state.plugins[d.name]
+  if p and p.activity == 'installing' then
+    state.activity(p, nil)
+  end
+end)
+
+api.nvim_create_autocmd('PackChanged', {
+  group = group,
+  callback = function(ev)
+    local d = ev.data
+    if kept(d.spec.name) then
+      return
+    end
+    local p = record(d.spec.name)
+    if p then
+      state.activity(p, nil)
+      -- The commit changed or the plugin is gone, so the one read before is stale.
+      p.rev = nil
+      if d.kind == 'delete' then
+        p.path, p.deleted = nil, true
+      else
+        p.path, p.deleted = d.path, nil
+        if p.data.build then
+          if adding then
+            queue[#queue + 1] = p
+          else
+            require('pep.build').start(p)
+          end
+        end
+      end
+    end
+    if events.has('Pack') then
+      events.emit('Pack', payload(d, p))
+    end
+  end,
+})
+
+return M

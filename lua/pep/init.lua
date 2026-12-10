@@ -1,0 +1,724 @@
+-- Public API and the startup sequence:
+-- collect specs -> register -> vim.pack.add -> init hooks -> arm -> now, then later.
+--
+-- Startup is two tasks. The first hands what is on disk to vim.pack, runs init hooks,
+-- arms every plugin and loads the `now` ones: setup() waits for it while init.lua runs,
+-- so what follows setup() there finds them loaded. The second, on a first start or when
+-- plugins are missing, waits for the UI, so the window can show them install, then
+-- installs, arms and loads them.
+
+local async = require('pep.async')
+local build = require('pep.build')
+local disk = require('pep.disk')
+local events = require('pep.events')
+local handler = require('pep.handler')
+local keep = require('pep.keep')
+local loader = require('pep.loader')
+local modules = require('pep.modules')
+local spec = require('pep.spec')
+local state = require('pep.state')
+
+local levels, hrtime = vim.log.levels, vim.uv.hrtime
+local M = {}
+
+---@class pep.Import
+---@field import string|string[] module paths or directories to read, as roots
+
+---@class pep.Opts
+---@field confirm? boolean ask before installing or updating; default true. Deleting always asks
+---@field defer? boolean|fun():boolean wait for the UI before installing missing plugins; default true
+---@field build_timeout? integer seconds a `function(p, done)` build may take to call done(); default 300
+---@field dev? string the folder `dev = true` plugins load from, each in a folder named like it
+---@field self? boolean|table keep pep itself updated through vim.pack; a table pins it; default true
+---@field module? boolean require() of a plugin's module loads the plugin; default true
+---@field disable_runtime? string[] list of runtime plugins to disable; default {}
+---@field specs? string|(string|pep.Spec|pep.Spec[]|pep.Import)[]|pep.Import module paths, directories or
+---or specs; default { import = { "plugins" } }
+
+---@type pep.Opts
+M.default_opts = {
+  confirm = true,
+  defer = true,
+  build_timeout = 300,
+  self = true,
+  disable_runtime = {},
+  module = true,
+  specs = {
+    import = { 'plugins' },
+  },
+  dev = nil,
+}
+
+---@type pep.Opts? set by setup()
+M.opts = nil
+
+-- The type each option accepts. Used for validation and error messages.
+---@type table<string, string[]>
+local option_types = {
+  build_timeout = { 'number' },
+  confirm = { 'boolean' },
+  module = { 'boolean' },
+  self = { 'boolean' },
+  defer = { 'boolean', 'function' },
+  dev = { 'string', nil },
+  disable_runtime = { 'table', 'string' },
+  specs = { 'table', 'string' },
+}
+
+---@type { plugins: pep.Plugin[], confirm?: boolean, done?: boolean }? the batch waiting for the UI;
+--- an add() meanwhile joins it
+local deferred
+
+--- Whether a UI will attach. Replaceable for tests.
+---@return boolean
+function M.ui_coming()
+  return handler.ui_coming()
+end
+
+--- Done: setup() has read the specs and loaded the `now` plugins. When a batch
+--- waits for the UI, that is once the batch has installed and started.
+local function done()
+  events.emit('Done', {})
+end
+
+---@param opts pep.Opts
+local function validate(opts)
+  local wrong = {}
+  local function check(name, types, default)
+    local got = type(opts[name])
+    if opts[name] ~= nil and not vim.list_contains(types, got) then
+      local using = vim.inspect(default):gsub('%s+', ' ')
+      local msg = 'setup(): `%s` should be a %s, got %s, using %s'
+      wrong[#wrong + 1] = msg:format(name, table.concat(types, ' or a '), got, using)
+      opts[name] = default
+    end
+  end
+  local names = vim.tbl_keys(option_types)
+  table.sort(names)
+
+  for _, name in ipairs(names) do
+    check(name, option_types[name], vim.deepcopy(M.default_opts[name]))
+  end
+  return wrong
+end
+
+local function caller()
+  local info = debug.getinfo(3, 'S')
+  if info and info.source then
+    return { file = info.source:gsub('^@', '') or '?' }
+  end
+end
+
+--- Neovim's own plugins that disable_runtime kept from loading, by name.
+---@type string[]
+M.runtime_off = {}
+
+--- Keep the plugins of $VIMRUNTIME/plugin that you name from loading at startup:
+--- 'netrwPlugin', 'gzip', 'tarPlugin', 'zip', 'tutor', 'tohtml', 'rplugin' and so on,
+--- by file name. They have no common switch to turn them off, so for startup's own
+--- pass a SourceCmd autocmd stands in for each of those files and sources only the
+--- others. After startup it is gone: :runtime and :source work as usual.
+---@param names string[]
+local function disable_runtime(names)
+  if #names == 0 then
+    return
+  end
+  if vim.v.vim_did_init == 1 then
+    return events.report('disable_runtime works only from init.lua, before Neovim loads its plugins', levels.WARN)
+  end
+  local dir = vim.fs.joinpath(vim.env.VIMRUNTIME, 'plugin')
+  local known, off = {}, {}
+  for _, f in ipairs(vim.fn.glob(dir .. '/*.{vim,lua}', false, true)) do
+    known[vim.fn.fnamemodify(f, ':t:r')] = true
+  end
+  for _, name in ipairs(names) do
+    if known[name] then
+      off[name] = true
+      M.runtime_off[#M.runtime_off + 1] = name
+    else
+      local all = vim.tbl_keys(known)
+      table.sort(all)
+      events.report(
+        ('disable_runtime: no runtime plugin `%s`; there are %s'):format(name, table.concat(all, ', ')),
+        levels.WARN
+      )
+    end
+  end
+  if #M.runtime_off == 0 then
+    return
+  end
+  local id = vim.api.nvim_create_autocmd('SourceCmd', {
+    pattern = dir .. '/*',
+    desc = 'pep: skip the runtime plugins in disable_runtime',
+    callback = function(ev)
+      if off[vim.fn.fnamemodify(ev.match, ':t:r')] then
+        return
+      end
+      -- A SourceCmd stands in for Neovim's own sourcing, which fires these; without
+      -- them the Profile view and anything else listening never sees the file.
+      local autocmd = { pattern = ev.match, modeline = false }
+      vim.api.nvim_exec_autocmds('SourcePre', autocmd)
+      local ok, err = pcall(vim.cmd.source, { ev.match, magic = { file = false } })
+      vim.api.nvim_exec_autocmds('SourcePost', autocmd)
+      if not ok then
+        error(err, 0)
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd('VimEnter', {
+    once = true,
+    callback = function()
+      pcall(vim.api.nvim_del_autocmd, id)
+    end,
+  })
+end
+
+M.own_dir = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(debug.getinfo(1, 'S').source:sub(2))))
+
+---@param name string
+---@param start integer hrtime
+local function phase(name, start)
+  if events.has('Phase') then
+    events.emit('Phase', { name = name, ms = (hrtime() - start) / 1e6, start = start })
+  end
+end
+
+--- `enabled` or `cond` set to false, or a function returning false, turns a plugin off.
+--- A function that raises leaves it on, with a warning.
+---@param p pep.Plugin
+---@return boolean on, string? why
+local function enabled(p)
+  for _, k in ipairs({ 'enabled', 'cond' }) do
+    local v = p.data[k]
+    if k == 'cond' and p.cond_override then
+      -- enable() turned it on for this session: `cond` no longer has a say.
+      v = nil
+    end
+    if type(v) == 'function' then
+      local ok, res = pcall(v, p)
+      if not ok then
+        events.report(('`%s`: %s raised, so it stays on: %s'):format(p.name, k, res), levels.WARN)
+      elseif res == false then
+        return false, k
+      end
+    elseif v == false then
+      return false, k
+    end
+  end
+  return true
+end
+
+--- Whether pep asks before it installs or updates: the `confirm` option. It never
+--- applies to deleting, which always asks.
+---@return boolean
+function M.confirms()
+  return (M.opts or M.default_opts).confirm ~= false
+end
+
+---@class pep.AskReq
+---@field verb string
+---@field names string[]
+---@field done fun(yes: boolean)
+---@field question? string
+---@field fallback? fun()
+---@field footer? boolean
+
+--- Ask yes or no about plugins. A feature that listens to `Ask` and sets `handled`
+--- asks its own way, then calls `done`. Without one, `fallback` runs, or Neovim's
+--- confirm asks `question`.
+--- With `footer`, the question is about pep itself, which has no row: the footer asks.
+---@param req pep.AskReq
+function M.ask(req)
+  local d = { verb = req.verb, names = req.names, done = req.done, footer = req.footer }
+  if events.has('Ask') then
+    events.emit('Ask', d)
+  end
+  if d.handled then
+    return
+  elseif req.fallback then
+    return req.fallback()
+  end
+  req.done(vim.fn.confirm(req.question, '&Yes\n&No', 2) == 1)
+end
+
+--- ask(), waited for: whether the answer was yes.
+---@async
+---@param req { verb: string, names: string[], question?: string, footer?: boolean }
+---@return boolean yes
+function M.ask_async(req)
+  return async.callback(function(answered)
+    M.ask({ verb = req.verb, names = req.names, question = req.question, footer = req.footer, done = answered })
+  end) == true
+end
+
+--- Ask before a batch installs, when `confirm` says to and a feature can ask. Returns
+--- what is left for vim.pack's own prompt: `confirm` as it was when nothing asked, false
+--- after a yes, 'no' after a no.
+---@async
+---@param install pep.Plugin[]
+---@param confirm? boolean
+---@return boolean|'no'|nil
+local function ask_install(install, confirm)
+  local missing = {}
+  for _, p in ipairs(confirm and install or {}) do
+    if not vim.uv.fs_stat(disk.path_of(p)) then
+      missing[#missing + 1] = p.name
+    end
+  end
+  if #missing == 0 or not events.has('Ask') then
+    return confirm
+  end
+  local handled, yes = false, false
+  async.callback(function(answered)
+    local d = events.emit('Ask', {
+      verb = 'Install',
+      names = missing,
+      done = function(y)
+        yes = y
+        answered()
+      end,
+    })
+    handled = d.handled == true
+    if not handled then
+      answered()
+    end
+  end)
+  if not handled then
+    return confirm
+  end
+  return not yes and 'no' or false
+end
+
+--- Install a batch in one vim.pack.add call, telling the bus when it starts and ends.
+---@async
+---@param install pep.Plugin[]
+---@param confirm? boolean|'no'
+local function install_all(install, confirm)
+  local t = hrtime()
+  local missing = {}
+  for _, p in ipairs(install) do
+    if not vim.uv.fs_stat(disk.path_of(p)) then
+      missing[#missing + 1] = p.name
+    end
+  end
+  if #missing > 0 and events.has('Installing') then
+    events.emit('Installing', { names = missing })
+  end
+  local failed = {}
+  for _, p in ipairs(disk.add(install, confirm)) do
+    failed[#failed + 1] = p.name
+    -- A plugin that was running when it was deleted stays as it was: nothing moves it to failed.
+    if state.can(p, 'failed') then
+      p.err = 'not installed'
+      state.set(p, 'failed', 'install')
+    end
+  end
+  if #missing > 0 then
+    local d = { names = missing, failed = failed, ms = (hrtime() - t) / 1e6 }
+    if events.has('Installed') then
+      events.emit('Installed', d)
+    end
+    events.report(require('pep.ops').summary('add', d))
+  end
+  phase('install', t)
+end
+
+--- Turn off plugins only ever named as dependencies once every plugin needing them is off.
+local function drop_unneeded()
+  local changed = true
+  while changed do
+    changed = false
+    local listed, needed = {}, {}
+    for _, q in ipairs(state.list) do
+      for _, name in ipairs(q.deps) do
+        listed[name] = true
+        needed[name] = needed[name] or q.state ~= 'disabled'
+      end
+    end
+    for _, p in ipairs(state.list) do
+      local waiting = p.state == 'registered' or p.state == 'pending'
+      if waiting and p.dep_only and listed[p.name] and not needed[p.name] then
+        handler.disarm(p)
+        state.set(p, 'disabled', 'unneeded')
+        changed = true
+      end
+    end
+  end
+end
+
+--- Bring back the dependencies drop_unneeded() turned off, now that a plugin needs them.
+---@param install pep.Plugin[] grows with those that need installing
+---@param respecced? pep.Plugin[]
+local function revive_needed(install, respecced)
+  local queue = vim.list_extend(vim.list_slice(install), respecced or {})
+  local i = 1
+  while queue[i] do
+    for _, name in ipairs(queue[i].deps) do
+      local d = state.plugins[name]
+      if d and d.state == 'disabled' and d.reason == 'unneeded' then
+        d.reason = nil
+        state.set(d, 'registered')
+        install[#install + 1] = d
+        queue[#queue + 1] = d
+      end
+    end
+    i = i + 1
+  end
+end
+
+--- The plugins `cond` turned off, with the dependencies only they need, however deep:
+--- as in lazy.nvim, these install and stay on disk, but never load this session.
+--- `enabled = false` is the one that keeps a plugin off disk.
+---@param off pep.Plugin[]
+---@return pep.Plugin[]
+local function off_but_on_disk(off)
+  local res, seen = {}, {}
+  local queue = vim.tbl_filter(function(p)
+    return p.state == 'disabled' and p.reason == 'cond'
+  end, off)
+  local i = 1
+  while queue[i] do
+    local p = queue[i]
+    if not seen[p.name] then
+      seen[p.name] = true
+      res[#res + 1] = p
+      for _, name in ipairs(p.deps) do
+        local d = state.plugins[name]
+        if d and d.state == 'disabled' and d.reason == 'unneeded' then
+          queue[#queue + 1] = d
+        end
+      end
+    end
+    i = i + 1
+  end
+  return res
+end
+
+--- The plugins to hold until the UI is up, so the window can show them install:
+--- none when nothing is missing or no UI is coming; the missing ones; or all of
+--- them when the lockfile lists plugins that are not on disk, as on a new machine,
+--- because the first vim.pack.add would install those during init.lua anyway.
+---@async
+---@param plugins pep.Plugin[]
+---@return pep.Plugin[]
+local function to_defer(plugins)
+  local defer = (M.opts or M.default_opts).defer
+  if type(defer) == 'function' then
+    local ok, res = pcall(defer)
+    defer = not ok or res ~= false
+  end
+  if defer == false or vim.v.vim_did_enter == 1 or not M.ui_coming() then
+    return {}
+  end
+  local missing = vim.tbl_filter(function(p)
+    return not vim.uv.fs_stat(disk.path_of(p))
+  end, plugins)
+  -- The lockfile matters only before vim.pack's first call of the session.
+  if #missing > 0 and not disk.idle() and #disk.locked_missing() > 0 then
+    return plugins
+  end
+  return missing
+end
+
+--- `wait` plus every plugin of `install` that needs one of them, however deeply:
+--- one that loaded during init.lua would load without its dependency.
+---@param wait pep.Plugin[]
+---@param install pep.Plugin[]
+---@return pep.Plugin[] in declaration order
+local function with_dependents(wait, install)
+  local held = {}
+  for _, p in ipairs(wait) do
+    held[p.name] = true
+  end
+  local grew = #wait > 0
+  while grew do
+    grew = false
+    for _, p in ipairs(install) do
+      if not held[p.name] and vim.iter(p.deps):any(function(d)
+        return held[d]
+      end) then
+        held[p.name], grew = true, true
+      end
+    end
+  end
+  return vim.tbl_filter(function(p)
+    return held[p.name]
+  end, install)
+end
+
+--- Run init hooks, arm every plugin on disk, then load what can load now.
+---@async
+---@param install pep.Plugin[]
+---@param respecced? pep.Plugin[] pending plugins armed by a spec that has since changed
+local function start(install, respecced)
+  local t = hrtime()
+  for _, p in ipairs(respecced or {}) do
+    handler.disarm(p)
+    p.triggers = nil
+    local on, why = enabled(p)
+    if on then
+      handler.arm(p)
+    else
+      state.set(p, 'disabled', why)
+    end
+  end
+  if respecced and #respecced > 0 then
+    drop_unneeded()
+  end
+  for _, p in ipairs(install) do
+    if p.state == 'registered' then
+      local ok, err = loader.hook(p, 'init')
+      if not ok then
+        events.report(('`%s` %s'):format(p.name, err), levels.ERROR, p.name)
+      end
+      async.main()
+      state.set(p, 'pending')
+      handler.arm(p)
+    end
+  end
+  phase('init', t)
+  -- `:Cmd` builds of plugins in this batch can run now they are armed.
+  build.release()
+
+  t = hrtime()
+  handler.start()
+  phase('now', t)
+end
+
+--- Install, init and arm new plugins, then load what can load now. Plugins that must
+--- wait for the UI do all of that once it is up instead.
+---@async
+---@param added pep.Plugin[]
+---@param confirm? boolean
+---@param respecced? pep.Plugin[]
+---@return vim.async.Task now the session's start
+local function activate(added, confirm, respecced)
+  modules.set((M.opts or M.default_opts).module ~= false)
+  local install, off = {}, {}
+  for _, p in ipairs(added) do
+    local on, why = enabled(p)
+    if on then
+      install[#install + 1] = p
+    else
+      state.set(p, 'disabled', why)
+      off[#off + 1] = p
+    end
+  end
+  revive_needed(install, respecced)
+  drop_unneeded()
+  install = vim.tbl_filter(function(p)
+    return p.state ~= 'disabled'
+  end, install)
+  -- Off with `cond`: installed with the rest, asked about with the rest, and skipped by
+  -- start(), which only inits and arms what is on.
+  vim.list_extend(install, off_but_on_disk(off))
+  local pinned = #disk.import_lazy_lock(install)
+  if pinned > 0 then
+    local msg = pinned == 1 and '1 plugin installs at the commit in lazy-lock.json'
+      or ('%d plugins install at the commits in lazy-lock.json'):format(pinned)
+    events.report(msg)
+  end
+
+  if deferred then
+    -- add() while a batch waits: it joins the batch.
+    vim.list_extend(deferred.plugins, install)
+    return async.spawn('pep respec', start, {}, respecced)
+  end
+
+  local wait = with_dependents(to_defer(install), install)
+  local now = #wait == 0 and install
+    or vim.tbl_filter(function(p)
+      return not vim.list_contains(wait, p)
+    end, install)
+  if #wait > 0 then
+    -- When the whole batch waits (a first start, a new machine), pep.now() and
+    -- pep.later() functions wait with it; when only some plugins are missing, the rest started.
+    handler.held = #now == 0
+    deferred = { plugins = wait, confirm = confirm }
+    async.spawn(
+      'pep first start',
+      ---@async
+      function()
+        async.entered(M.ui_coming())
+        -- After the UI has drawn once.
+        async.tick()
+        local d = deferred --[[@as table]]
+        deferred = nil
+        install_all(d.plugins, ask_install(d.plugins, d.confirm))
+        handler.held = false
+        start(d.plugins)
+        if d.done then
+          done()
+        end
+      end
+    )
+  end
+
+  local task = async.spawn(
+    'pep start',
+    ---@async
+    function()
+      keep.seed()
+      if #now > 0 then
+        install_all(now, ask_install(now, confirm))
+      elseif #install == 0 and next(keep.kept) and not disk.idle() then
+        -- None of yours to add: pep and its extensions still go to vim.pack.
+        disk.add({})
+      end
+      start(now, respecced)
+    end
+  )
+  return task
+end
+
+---@type vim.async.Task? the last registration started: setup() or an add()
+local registering
+-- One registration at a time, in the order they were asked for: an add() right after
+-- setup() in init.lua waits while setup() still reads your spec files.
+local in_turn = async.semaphore(1)
+
+--- Read specs and register them in a task of their own, then activate what they added.
+--- Specs given inline never yield, so setup() with no spec files has registered, and
+--- loaded its `now` plugins, by the time it returns.
+---@param name string
+---@param read async fun(): pep.Plugin[], pep.Plugin[]? the added plugins, and the respecced
+---@param after? fun(task: vim.async.Task) with the task activate() started
+local function register(name, read, after)
+  -- Before the task: a require() meanwhile then says why it finds nothing.
+  modules.set(M.opts.module ~= false)
+  modules.registering = modules.registering + 1
+  registering = async.spawn(
+    'pep ' .. name,
+    ---@async
+    function()
+      in_turn:acquire()
+      do
+        local ok, err = pcall(
+          ---@async
+          function()
+            local added, respecced = read()
+            require('pep.graph').check(events.report)
+            local task = activate(added, M.opts.confirm, respecced)
+            if after then
+              after(task)
+            end
+            -- Until the `now` plugins have started: what ready() and load() wait for.
+            async.pawait(task)
+          end
+        )
+        modules.registering = modules.registering - 1
+        in_turn:release()
+        if not ok and err ~= 'closed' then
+          events.report(('%s(): %s'):format(name, err), levels.ERROR)
+        end
+      end
+    end
+  )
+end
+
+--- Read your specs, install what is missing, and load what loads at startup.
+---@param opts? pep.Opts
+function M.setup(opts)
+  if M.opts then
+    vim.notify_once('pep.nvim has already been set up', levels.WARN)
+    return
+  end
+  M.opts = vim.tbl_deep_extend('force', M.default_opts, type(opts) == 'table' and opts or {})
+  if _G.pep == nil then
+    _G.pep = M
+  end
+  local wrong = validate(M.opts)
+  disable_runtime(M.opts.disable_runtime)
+  for _, msg in ipairs(wrong) do
+    events.report(msg, levels.WARN)
+  end
+  build.timeout = M.opts.build_timeout * 1000
+  spec.dev_dir = M.opts.dev and vim.fs.normalize(M.opts.dev) or nil
+  local origin = caller()
+  register(
+    'setup',
+    ---@async
+    function()
+      keep.collect(M.own_dir, M.opts.self)
+      local t = hrtime()
+      local added, respecced = spec.register(keep.drop(spec.collect(M.opts.specs, origin)))
+      phase('specs', t)
+      return added, respecced
+    end,
+    function(task)
+      if deferred then
+        deferred.done = true
+      else
+        task:on_complete(function()
+          done()
+        end)
+      end
+    end
+  )
+end
+
+--- Add specs after setup(): they install, arm and load as setup()'s would.
+---@param specs string|pep.Spec|(string|pep.Spec)[]
+function M.add(specs)
+  if not M.opts then
+    return events.report('add(): call setup() first', levels.ERROR)
+  end
+  local origin = caller()
+  register(
+    'add',
+    ---@async
+    function()
+      return spec.register(keep.drop(spec.collect({ specs }, origin)))
+    end
+  )
+end
+
+--- The registration last asked for, setup()'s or an add()'s: done once its specs are
+--- read and registered and its `now` plugins have started. Await it in a task of yours;
+--- `:completed()` says whether it is over.
+---@return vim.async.Task
+function M.ready()
+  return registering or async.spawn('pep ready', function() end)
+end
+
+--- Load a plugin by name, now: its dependencies first, waiting for a build if one runs,
+--- and for setup() or add() to finish reading your spec files if they have not.
+---@param name string
+---@return boolean loaded
+function M.load(name)
+  local task = async.spawn(
+    'pep load() ' .. name,
+    ---@async
+    function()
+      -- Not registered yet: setup() may still be reading your spec files. Only then, as a
+      -- config calling load() runs inside that very registration.
+      if not state.plugins[name] and registering then
+        async.pawait(registering)
+      end
+      local p = state.plugins[name]
+      if not p then
+        events.report(('load(): no plugin `%s`'):format(name), levels.WARN)
+        return false
+      end
+      local ok, loaded = async.pawait(loader.load(p, 'load'))
+      return ok and loaded == true
+    end
+  )
+  -- The one place pep blocks: you asked, and want the answer now.
+  local ok, loaded = async.block(task)
+  return ok and loaded == true
+end
+
+--- The plugin's record, by name.
+---@param name string
+---@return pep.Plugin?
+function M.plugin(name)
+  return state.plugins[name]
+end
+
+M.now = handler.now
+M.later = handler.later
+M.now_if_args = handler.now_if_args
+M.on = events.on
+
+return M
