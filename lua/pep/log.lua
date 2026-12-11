@@ -1,16 +1,32 @@
 -- pep's log file: every report, with the time. Lines collect while a writer task appends
 -- them, so a burst of reports opens the file once, off the main loop's back.
+--
+-- With debug on, every step pep takes goes there too, from setup() until the last plugin
+-- loads: debug lines carry the time to the millisecond, the ms since pep loaded, and the
+-- part of pep they come from. Turn it on with setup({ debug = true }), or, to see the
+-- steps before setup() reads its options, with vim.g.pep_debug = true or $PEP_DEBUG=1.
 
 local async = require('pep.async')
+
+local uv = vim.uv
 
 local M = {}
 
 M.path = vim.fs.joinpath(vim.fn.stdpath('log') --[[@as string]], 'pep.log')
 
+--- Whether debug lines are written.
+---@type boolean
+M.debug_on = vim.g.pep_debug == true or (vim.env.PEP_DEBUG or '') ~= '' and vim.env.PEP_DEBUG ~= '0'
+
+-- When pep loaded: debug lines say how long after it each step came.
+local t0 = uv.hrtime()
+
 ---@type string[]
 local pending = {}
 ---@type vim.async.Task?
 local writer
+-- Starting the writer logs its own task: that line must not start another writer.
+local starting = false
 
 ---@async
 local function flush()
@@ -23,6 +39,46 @@ local function flush()
   end
 end
 
+local function start_writer()
+  if starting or (writer and not writer:completed()) or #pending == 0 then
+    return
+  end
+  starting = true
+  local ok, t = pcall(async.spawn, 'pep log', flush)
+  starting = false
+  writer = ok and t or nil
+end
+
+---@param line string
+local function push(line)
+  pending[#pending + 1] = line
+  if writer and not writer:completed() then
+    return
+  end
+  -- A libuv callback may log: the writer starts once back on the main loop.
+  if vim.in_fast_event() then
+    vim.schedule(start_writer)
+  else
+    start_writer()
+  end
+end
+
+-- What the writer has not written yet goes to the file at once on the way out.
+vim.api.nvim_create_autocmd('VimLeave', {
+  group = vim.api.nvim_create_augroup('pep.log', {}),
+  callback = function()
+    if #pending == 0 then
+      return
+    end
+    local f = io.open(M.path, 'a')
+    if f then
+      f:write(table.concat(pending, '\n'), '\n')
+      f:close()
+    end
+    pending = {}
+  end,
+})
+
 --- Append a line made of the arguments, tables inspected.
 ---@return string line
 function M.log(...)
@@ -32,11 +88,68 @@ function M.log(...)
     parts[#parts + 1] = type(v) == 'string' and v or vim.inspect(v)
   end
   local line = os.date('%H:%M:%S ') .. table.concat(parts, ' ')
-  pending[#pending + 1] = line
-  if not (writer and not writer:completed()) then
-    writer = async.spawn('pep log', flush)
-  end
+  push(line)
   return line
+end
+
+---@param v any
+---@return boolean
+local function is_plugin(v)
+  return type(v) == 'table' and type(v.name) == 'string' and v.data ~= nil
+end
+
+--- An argument as it reads in a debug line: a plugin by its name, a list of plugins as
+--- their names and how many, another table inspected on one line, three levels deep.
+---@param v any
+---@return any
+local function shown(v)
+  if type(v) ~= 'table' then
+    return v == nil and 'nil' or v
+  end
+  if is_plugin(v) then
+    return v.name
+  end
+  if is_plugin(v[1]) then
+    local names = {}
+    for i, p in ipairs(v) do
+      names[i] = is_plugin(p) and p.name or tostring(p)
+    end
+    return ('%d [%s]'):format(#names, table.concat(names, ', '))
+  end
+  if next(v) == nil then
+    return '0 []'
+  end
+  return (vim.inspect(v, { newline = ' ', indent = '', depth = 3 }))
+end
+
+--- A debug line: `fmt` formatted with the arguments, which may be plugins or other
+--- tables. Nothing at all while debug is off, so a call costs one check.
+---@param scope string the part of pep, such as 'loader'
+---@param fmt string
+---@param ... any
+function M.debug(scope, fmt, ...)
+  if not M.debug_on then
+    return
+  end
+  local n = select('#', ...)
+  local args = { ... }
+  for i = 1, n do
+    args[i] = shown(args[i])
+  end
+  local ok, msg = pcall(string.format, fmt, unpack(args, 1, n))
+  if not ok then
+    msg = fmt .. ' ' .. table.concat(vim.tbl_map(tostring, args), ' ')
+  end
+  local s, us = uv.gettimeofday()
+  push(
+    ('%s.%03d +%9.1fms DEBUG [%s] %s'):format(
+      os.date('%H:%M:%S', s),
+      math.floor((us or 0) / 1000),
+      (uv.hrtime() - t0) / 1e6,
+      scope,
+      msg
+    )
+  )
 end
 
 return M

@@ -23,6 +23,31 @@ local async = vim.async
 
 local M = {}
 
+--- A debug line in pep.log (see pep.log). Looked up, not required: pep.log requires this
+--- file, and it is loaded before anything here logs.
+---@param scope string
+---@param fmt string
+---@param ... any
+local function debug(scope, fmt, ...)
+  local log = package.loaded['pep.log']
+  if log and log.debug_on then
+    log.debug(scope, fmt, ...)
+  end
+end
+
+---@return boolean
+local function debugging()
+  local log = package.loaded['pep.log']
+  return log ~= nil and log.debug_on == true
+end
+
+--- The first line of an error, for a debug line.
+---@param err any
+---@return string
+local function first_line(err)
+  return (tostring(err):match('^[^\n]*'))
+end
+
 M.sleep = async.sleep
 M.timeout = async.timeout
 M.iter = async.iter
@@ -40,6 +65,7 @@ M.block_timeout = 10000
 
 ---@class pep.Holder a pep task, known before vim.async has made it
 ---@field co? thread the task's coroutine, once it has started
+---@field handle? boolean the handle future() gives out, not the work itself
 
 -- Weak: a finished task and its coroutine go with the garbage.
 ---@type table<vim.async.Task, pep.Holder>
@@ -95,8 +121,25 @@ end
 ---@return vim.async.Task
 local function make(name, fn, holder, ...)
   holder = holder or {}
+  -- The log's own writer: logging it would start another writer, forever.
+  local logged = debugging() and name ~= 'pep log'
+  local label = (name or '(unnamed)') .. (holder.handle and ' [handle]' or '')
+  local t0 = vim.uv.hrtime()
+  if logged then
+    debug('task', 'start %s', label)
+  end
   local task = name and async.run(name, tracked(holder, fn), ...) or async.run(tracked(holder, fn), ...)
   holders[task] = holder
+  if logged then
+    task:on_complete(function(err)
+      local ms = (vim.uv.hrtime() - t0) / 1e6
+      if err == nil then
+        debug('task', 'end %s: ok in %.1fms', label, ms)
+      else
+        debug('task', 'end %s: failed in %.1fms: %s', label, ms, first_line(err))
+      end
+    end)
+  end
   return task
 end
 
@@ -140,7 +183,8 @@ end
 ---@return vim.async.Task
 function M.future(name, store, fn, ...)
   local resolve, early
-  local handle = M.spawn(
+  local handle = M.spawn_as(
+    { handle = true },
     name,
     ---@async
     function()
@@ -260,18 +304,25 @@ end
 ---@return boolean ok, any ...
 function M.block(t, timeout)
   if t:completed() then
+    debug('async', 'block: done already')
     return results(t)
   end
   if vim.in_fast_event() then
+    debug('async', 'block: refused in a fast event')
     return false, 'cannot wait in a fast event'
   end
   if closes_cycle(t) then
+    debug('async', 'block: refused, it would wait on itself')
     return false, M.CYCLE
   end
   local me = running()
   waits[me] = holders[t]
+  local t0 = vim.uv.hrtime()
+  debug('async', 'block: waiting, at most %dms', timeout or M.block_timeout)
   local r = vim.F.pack_len(t:pwait(timeout or M.block_timeout))
   waits[me] = nil
+  local how = r[1] and 'done' or ('failed: ' .. first_line(r[2]))
+  debug('async', 'block: %s after %.1fms', how, (vim.uv.hrtime() - t0) / 1e6)
   return unpack(r, 1, r.n)
 end
 
@@ -332,6 +383,8 @@ vim.api.nvim_create_autocmd('VimLeavePre', {
 function M.system(cmd, opts)
   opts = opts or {}
   local group = opts.group
+  local t0 = vim.uv.hrtime()
+  debug('system', 'run %s (cwd %s%s)', table.concat(cmd, ' '), opts.cwd or '.', group and ', own process group' or '')
   if group then
     opts = vim.tbl_extend('force', opts, { detach = true })
     opts.group = nil
@@ -353,8 +406,10 @@ function M.system(cmd, opts)
       pid = obj.pid
       groups[pid] = true
     end
+    debug('system', 'started pid %s: %s', obj.pid, cmd[1])
     return {
       close = function(_, cb)
+        debug('system', 'stop pid %s: %s', obj.pid, pid and groups[pid] and 'SIGKILL to its group' or 'SIGTERM')
         if pid and groups[pid] then
           groups[pid] = nil
           kill_group(pid)
@@ -371,6 +426,15 @@ function M.system(cmd, opts)
     }
   end) --[[@as vim.SystemCompleted]]
   M.main()
+  debug(
+    'system',
+    'exit %s: code %s, signal %s, in %.1fms%s',
+    cmd[1],
+    r.code,
+    r.signal,
+    (vim.uv.hrtime() - t0) / 1e6,
+    r.code ~= 0 and ('; ' .. first_line(r.stderr or '')) or ''
+  )
   return r
 end
 
@@ -393,6 +457,8 @@ M.pack_busy = 0
 ---@return boolean ok, any ...
 function M.pack(fn, ...)
   local args = vim.F.pack_len(...)
+  local t0 = vim.uv.hrtime()
+  debug('pack', 'vim.pack call: %s', M.pack_busy > 0 and 'waits for the call before it' or 'start')
   M.pack_busy = M.pack_busy + 1
   -- Closing the task while it waits its turn raises here.
   local got, err = pcall(disk.acquire, disk)
@@ -407,6 +473,13 @@ function M.pack(fn, ...)
   local r = vim.F.pack_len(coroutine.resume(co))
   disk:release()
   M.pack_busy = M.pack_busy - 1
+  local done_ok, why = r[1] and r[2], not r[1] and r[2] or not r[2] and r[3] or nil
+  debug(
+    'pack',
+    'vim.pack call: %s in %.1fms',
+    done_ok and 'done' or ('failed: ' .. first_line(why)),
+    (vim.uv.hrtime() - t0) / 1e6
+  )
   if not r[1] then
     return false, r[2]
   end
@@ -434,6 +507,7 @@ end
 function M.with_repos(names, fn)
   local sorted = vim.list_slice(names)
   table.sort(sorted)
+  debug('async', 'repo locks: %s', table.concat(sorted, ', '))
   local held = {}
   local r = vim.F.pack_len(pcall(
     ---@async
@@ -460,6 +534,7 @@ end
 ---@param opts? vim.api.keyset.create_autocmd
 ---@return vim.api.keyset.create_autocmd.callback_args
 function M.event(event, opts)
+  debug('async', 'wait for %s', event)
   local args = async.await(function(done)
     local id = vim.api.nvim_create_autocmd(
       event,
@@ -479,6 +554,7 @@ function M.event(event, opts)
       end,
     }
   end)
+  debug('async', 'got %s', event)
   return args --[[@as vim.api.keyset.create_autocmd.callback_args]]
 end
 
@@ -651,6 +727,7 @@ vim.api.nvim_create_autocmd('UIEnter', {
 ---@async
 ---@param ui boolean whether a UI is coming
 function M.entered(ui)
+  debug('async', 'entered: until %s', ui and 'UIEnter' or 'VimEnter')
   if ui then
     if not ui_entered and not (vim.v.vim_did_enter == 1 and #vim.api.nvim_list_uis() > 0) then
       M.event('UIEnter')
@@ -698,6 +775,7 @@ function M.retry(opts, fn)
     if i == tries or not opts.again(vim.F.unpack_len(r)) then
       break
     end
+    debug('async', 'retry: try %d of %d failed, again in %dms', i, tries, delay * 2 ^ (i - 1))
     async.sleep(delay * 2 ^ (i - 1))
   end
   return vim.F.unpack_len(r)

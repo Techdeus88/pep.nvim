@@ -1,4 +1,5 @@
 local events = require('pep.events')
+local log = require('pep.log')
 
 local M = {}
 
@@ -77,6 +78,7 @@ function M.add(p)
   p.state = 'registered'
   M.plugins[p.name] = p
   M.list[#M.list + 1] = p
+  log.debug('state', '%s: registered (#%d)', p.name, #M.list)
   if events.has('Register') then
     events.emit('Register', { plugin = p })
   end
@@ -105,6 +107,7 @@ function M.set(p, to, reason)
     error(('%s cannot go from %s to %s'):format(p.name, from, to), 2)
   end
   p.state = to
+  log.debug('state', '%s: %s -> %s%s', p.name, from, to, reason and (' (' .. reason .. ')') or '')
   if reason then
     p.reason = reason
   end
@@ -126,6 +129,7 @@ function M.activity(p, what)
     return
   end
   p.activity, p.percent = what, nil
+  log.debug('state', '%s: activity %s -> %s', p.name, from or 'none', what or 'none')
   if events.has('Activity') then
     events.emit('Activity', { plugin = p, from = from, to = what })
   end

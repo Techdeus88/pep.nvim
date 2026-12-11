@@ -2,6 +2,7 @@
 -- does not do: fetch in the background, and read where an update would move a repo.
 
 local async = require('pep.async')
+local log = require('pep.log')
 
 local M = {}
 
@@ -169,6 +170,14 @@ function M.look(path, version)
   if not rev_to and type(version) == 'string' then
     rev_to = rev_parse(version, path)
   end
+  log.debug(
+    'git',
+    'look %s: at %s, %s gives %s',
+    vim.fs.basename(path),
+    rev or '?',
+    version == nil and 'the default branch' or tostring(version),
+    rev_to or 'nothing'
+  )
   return { refs = refs, rev = rev, rev_to = rev_to }
 end
 

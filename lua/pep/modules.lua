@@ -10,6 +10,7 @@ local events = require('pep.events')
 local loader = require('pep.loader')
 local disk = require('pep.disk')
 local state = require('pep.state')
+local log = require('pep.log')
 
 local uv = vim.uv
 
@@ -183,6 +184,7 @@ end
 local function search(mod)
   local found = providers(mod)
   if #found == 0 then
+    log.debug('require', '%s: no plugin provides it%s', mod, M.registering > 0 and ' (yet: still registering)' or '')
     if M.registering > 0 then
       -- The plugin may be in a spec file setup() has not read yet.
       return '\n\tpep: setup() is still registering your plugins; '
@@ -192,6 +194,7 @@ local function search(mod)
   end
   local p = pick(found, mod)
   local why = refusal(p)
+  log.debug('require', '%s: from %s (%s)%s', mod, p.name, p.state, why and (', refused: ' .. why) or '')
   if why then
     return not_loaded(p, mod, why)
   end
@@ -245,8 +248,10 @@ function M.set(on)
     end
   end
   if on and not at then
+    log.debug('require', "searcher on: require() of a plugin's module loads it")
     table.insert(package.loaders, search)
   elseif at and not on then
+    log.debug('require', 'searcher off')
     table.remove(package.loaders, at)
   end
   if on and not subscribed then

@@ -7,6 +7,7 @@ local async = require('pep.async')
 local events = require('pep.events')
 local progress = require('pep.progress')
 local state = require('pep.state')
+local log = require('pep.log')
 
 local api, uv = vim.api, vim.uv
 
@@ -69,7 +70,9 @@ end
 ---@param fn function
 ---@return boolean ok, any result
 local function call(op, names, fn, ...)
+  log.debug('disk', '%s %s', op, names and table.concat(names, ', ') or '(all)')
   if op ~= 'add' and not synced then
+    log.debug('disk', '%s refused: vim.pack is not set up yet', op)
     return false,
       held and 'plugins are still installing: try again once they are in'
         or 'vim.pack is not set up yet: pep has not added plugins this session'
@@ -91,6 +94,7 @@ local function call(op, names, fn, ...)
     end
     return unpack(r, 2, r.n)
   end, ...)
+  log.debug('disk', '%s %s in %.1fms', op, ok and 'done' or ('failed: ' .. tostring(res)), (uv.hrtime() - start) / 1e6)
   if next(pins) then
     M.repin()
   end
@@ -273,6 +277,7 @@ function M.import_lazy_lock(plugins)
     end
   end
   if #names > 0 then
+    log.debug('disk', 'lazy-lock.json pins %s', names)
     async.write(file, vim.json.encode(lock, { indent = '  ', sort_keys = true }) .. '\n')
   end
   return names
@@ -302,6 +307,7 @@ end
 ---@param lock table
 local function write_lock(lock)
   local file = M.lockfile()
+  log.debug('disk', 'write the lockfile, %d plugins', vim.tbl_count(lock.plugins or {}))
   vim.fn.mkdir(vim.fs.dirname(file), 'p')
   async.write(file, vim.json.encode(lock, { indent = '  ', sort_keys = true }) .. '\n')
 end
@@ -330,6 +336,7 @@ end
 --- adds before it is on disk, and only its specs are kept for that call.
 function M.hold()
   if not synced then
+    log.debug('disk', "hold: vim.pack's first call waits for the batch waiting for the UI")
     held = held or {}
   end
 end
@@ -378,6 +385,11 @@ end
 ---@return boolean|'no'|nil confirm # what is left for vim.pack to ask
 local function first_clones(specs, confirm)
   if confirm == 'no' or vim.v.vim_did_enter ~= 1 then
+    log.debug(
+      'disk',
+      'first clones: none, vim.pack installs (%s)',
+      confirm == 'no' and 'answered no' or 'during init.lua'
+    )
     return specs, {}, confirm
   end
   local lock = read_json(M.lockfile()) or {}
@@ -410,19 +422,33 @@ local function first_clones(specs, confirm)
     end
   end
   if #list == 0 then
+    log.debug('disk', 'first clones: nothing missing')
     return specs, {}, confirm
   end
   table.sort(list, function(a, b)
     return a.spec.name < b.spec.name
   end)
+  log.debug(
+    'disk',
+    'first clones: pep clones %d: %s',
+    #list,
+    table.concat(
+      vim.tbl_map(function(c)
+        return c.spec.name .. (c.rev and ('@' .. c.rev:sub(1, 7)) or '')
+      end, list),
+      ', '
+    )
+  )
   if confirm then
     async.main()
     if not confirm_install(list) then
+      log.debug('disk', 'first clones: answered no')
       return specs, {}, 'no'
     end
   end
 
   local res = require('pep.clone').run(list)
+  log.debug('disk', 'first clones: %d installed, failed %s', vim.tbl_count(res.installed), res.failed)
   -- Read again: a clone takes a while.
   lock = read_json(M.lockfile()) or {}
   if type(lock.plugins) ~= 'table' then
@@ -472,6 +498,12 @@ function M.add(plugins, confirm, release)
   end
   local why = {}
   local err
+  log.debug(
+    'disk',
+    'add %s: %s',
+    plugins,
+    hold and 'on disk, held for the first call' or not synced and "vim.pack's first call" or 'vim.pack.add'
+  )
   if hold then
     vim.list_extend(held --[[@as table[] ]], specs)
     for _, p in ipairs(plugins) do
@@ -512,6 +544,7 @@ function M.add(plugins, confirm, release)
         confirm = confirm == 'no' or confirm --[[@as boolean?]],
         load = function(d)
           local p = state.plugins[d.spec.name]
+          log.debug('disk', 'vim.pack has %s at %s', d.spec.name, d.path)
           if p and not p.dir then
             p.path = d.path
           end
@@ -570,6 +603,7 @@ function M.add(plugins, confirm, release)
   local build = require('pep.build')
   local q = queue
   queue = {}
+  log.debug('disk', 'add done: failed %s; builds %s; reruns of cut-off builds %s', failed, q, rerun)
   for _, p in ipairs(q) do
     build.start(p)
   end
@@ -654,6 +688,7 @@ local function apply(asked, names, all, opts)
   local updated, failed = {}, {}
   local pending = opts.offline and all or nil
   local first_ok, first_err = true, nil
+  log.debug('disk', 'apply updates to %s%s', asked, opts.offline and ', offline, in batches' or '')
   events.emit('Updating', { names = asked })
   local from = 1
   repeat
@@ -690,6 +725,7 @@ local function apply(asked, names, all, opts)
       failed[#failed + 1] = name
     end
   end
+  log.debug('disk', 'apply done: updated %s; failed %s', updated, failed)
   local restart = vim.iter(updated):any(function(name)
     local p = state.plugins[name]
     return p ~= nil and p.state == 'loaded'
@@ -738,6 +774,7 @@ end
 ---@return boolean ok, any err
 function M.update(names, opts)
   opts = opts or {}
+  log.debug('disk', 'update %s with %s', names or '(all)', opts)
   local all = without_kept(names)
   local repos = all or vim.tbl_map(function(p)
     return p.name
@@ -772,6 +809,7 @@ end
 ---@param opts? vim.pack.keyset.del
 ---@return boolean ok, any err
 function M.del(names, opts)
+  log.debug('disk', 'del %s', names)
   local start = uv.hrtime()
   events.emit('Deleting', { names = names })
   local deleted, ok, res = reaching(
@@ -839,6 +877,13 @@ function M.orphans()
       res[#res + 1] = { name = d.spec.name, src = d.spec.src, path = d.path, rev = d.rev }
     end
   end
+  log.debug(
+    'disk',
+    'orphans: %s',
+    vim.tbl_map(function(o)
+      return o.name
+    end, res)
+  )
   return res
 end
 
@@ -913,6 +958,7 @@ api.nvim_create_autocmd('PackChangedPre', {
   group = group,
   callback = function(ev)
     local d = ev.data
+    log.debug('disk', 'PackChangedPre %s %s', d.kind, d.spec.name)
     -- What pep keeps itself changes unannounced.
     if kept(d.spec.name) then
       return
@@ -940,6 +986,7 @@ api.nvim_create_autocmd('PackChanged', {
   group = group,
   callback = function(ev)
     local d = ev.data
+    log.debug('disk', 'PackChanged %s %s at %s', d.kind, d.spec.name, d.path)
     -- vim.pack has its own lockfile entry for it now.
     if d.kind == 'install' then
       pins[d.spec.name] = nil
@@ -958,6 +1005,7 @@ api.nvim_create_autocmd('PackChanged', {
         p.path, p.deleted = d.path, nil
         if p.data.build then
           if adding then
+            log.debug('disk', '%s: its build waits for vim.pack.add to return', p.name)
             queue[#queue + 1] = p
           else
             require('pep.build').start(p)

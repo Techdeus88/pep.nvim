@@ -14,6 +14,7 @@
 local async = require('pep.async')
 local events = require('pep.events')
 local state = require('pep.state')
+local log = require('pep.log')
 
 local api, uv = vim.api, vim.uv
 
@@ -32,14 +33,17 @@ local slots
 --- Run `fn` in one of the M.at_once build slots, once one is free.
 ---@async
 ---@generic R
+---@param who string the plugin, for the log
 ---@param fn async fun(...): R
 ---@return R
-local function in_slot(fn, ...)
+local function in_slot(who, fn, ...)
   slots = slots or async.semaphore(M.at_once)
   local args = vim.F.pack_len(...)
+  log.debug('build', '%s: waits for one of %d build slots', who, M.at_once)
   return slots:with(
     ---@async
     function()
+      log.debug('build', '%s: has a slot', who)
       return fn(vim.F.unpack_len(args))
     end
   )
@@ -80,14 +84,14 @@ end
 ---@param p pep.Plugin
 ---@param lines string[]
 local function add_output(p, lines)
-  local log = p.build_log or {}
+  local kept = p.build_log or {}
   for _, line in ipairs(lines) do
-    log[#log + 1] = line
+    kept[#kept + 1] = line
   end
-  while #log > log_max do
-    table.remove(log, 1)
+  while #kept > log_max do
+    table.remove(kept, 1)
   end
-  p.build_log = log
+  p.build_log = kept
   if events.has('BuildOutput') then
     events.emit('BuildOutput', { plugin = p, lines = lines })
   end
@@ -132,6 +136,7 @@ local function shell_build(p, cmd)
       and vim.list_extend({ vim.o.shell }, vim.split(vim.o.shellcmdflag, ' ', { trimempty = true }))
     or { 'sh', '-c' }
   argv[#argv + 1] = cmd
+  log.debug('build', '%s: shell build `%s` in %s', p.name, cmd, p.path)
   local r = async.system(argv, {
     cwd = p.path,
     text = true,
@@ -232,6 +237,13 @@ local function function_build(p, fn)
   end
   local borrowed = borrow(p)
   local callback_form = debug.getinfo(fn, 'u').nparams >= 2
+  log.debug(
+    'build',
+    '%s: Lua build%s, borrows the runtimepath for %s',
+    p.name,
+    callback_form and ' (callback form)' or '',
+    borrowed
+  )
   local ok, err
   if callback_form then
     local task = async.spawn(
@@ -318,6 +330,7 @@ end
 ---@param cmd string
 ---@return string? err
 local function cmd_build(p, cmd)
+  log.debug('build', '%s: :%s once Neovim has started and the plugin is armed', p.name, cmd)
   async.entered(false)
   while p.state == 'registered' do
     async.callback(function(done)
@@ -332,6 +345,7 @@ local function cmd_build(p, cmd)
     loader.packadd(p)
   end
   if p.state ~= 'loaded' and not runnable(cmd) then
+    log.debug('build', '%s: :%s needs the plugin loaded first', p.name, cmd)
     -- Not building while it loads: loading it must not wait for this build, which waits for the load.
     state.activity(p, nil)
     local ok, loaded = async.pawait(loader.load(p, 'build'))
@@ -341,6 +355,7 @@ local function cmd_build(p, cmd)
     end
   end
   return in_slot(
+    p.name,
     ---@async
     function()
       async.main()
@@ -357,8 +372,16 @@ end
 local function finish(p, start, err, output)
   if vim.v.exiting ~= vim.NIL then
     -- Quitting killed it: it keeps its marker, and says nothing.
+    log.debug('build', '%s: cut off by quitting, keeps its marker', p.name)
     return
   end
+  log.debug(
+    'build',
+    '%s: %s in %.1fms',
+    p.name,
+    err and ('failed: ' .. err:match('^[^\n]*')) or 'done',
+    (uv.hrtime() - start) / 1e6
+  )
   if p.activity == 'building' then
     state.activity(p, nil)
   end
@@ -379,6 +402,13 @@ end
 ---@param opts { when_ui?: boolean }
 local function run(p, opts)
   local b = assert(p.data.build, 'no build')
+  log.debug(
+    'build',
+    '%s: build %s%s',
+    p.name,
+    type(b) == 'string' and b or 'function',
+    opts.when_ui and ', once the UI is up' or ''
+  )
   if opts.when_ui and vim.v.vim_did_enter == 0 then
     -- Once the UI is up, so Neovim draws before a build that holds it.
     async.entered(require('pep').ui_coming())
@@ -395,12 +425,12 @@ local function run(p, opts)
     ---@async
     function()
       if type(b) == 'function' then
-        return in_slot(function_build, p, b)
+        return in_slot(p.name, function_build, p, b)
       elseif b:sub(1, 1) == ':' then
         -- Takes a slot only to run the command: before, it may wait for its plugin to load.
         return cmd_build(p, b:sub(2))
       end
-      return in_slot(shell_build, p, b)
+      return in_slot(p.name, shell_build, p, b)
     end
   )
   async.main()
@@ -422,6 +452,7 @@ function M.start(p, opts)
     return
   end
   if M.running(p) then
+    log.debug('build', '%s: its build is running already', p.name)
     return p.task.build
   end
   p.task = p.task or {}

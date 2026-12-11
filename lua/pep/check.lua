@@ -9,6 +9,7 @@ local git = require('pep.git')
 local ops = require('pep.ops')
 local progress = require('pep.progress')
 local state = require('pep.state')
+local log = require('pep.log')
 
 local M = {}
 
@@ -74,14 +75,18 @@ local function check_one(p)
   ---@cast r vim.SystemCompleted
   if r.code ~= 0 then
     local err = vim.trim(said())
+    log.debug('check', '%s: fetch failed: %s', p.name, err)
     return nil, err ~= '' and err or ('git exited with ' .. r.code)
   end
   local look = git.look(p.path, p.version)
   if not (look.rev and look.rev_to) or look.rev == look.rev_to then
+    log.debug('check', '%s: up to date at %s', p.name, look.rev or '?')
     return nil
   end
   local count = git.run({ 'rev-list', '--count', look.rev .. '..' .. look.rev_to }, p.path)
-  return { from = look.rev, to = look.rev_to, commits = tonumber(vim.trim(count.stdout or '')) or 0 }
+  local n = tonumber(vim.trim(count.stdout or '')) or 0
+  log.debug('check', '%s: %s -> %s, %d commits', p.name, look.rev, look.rev_to, n)
+  return { from = look.rev, to = look.rev_to, commits = n }
 end
 
 ---@class pep.CheckResult
@@ -130,6 +135,7 @@ function M.run(names)
     failed = {},
     ms = 0,
   }
+  log.debug('check', 'check %s, %d at a time', plugins, M.parallel)
   events.emit('Checking', { names = d.names })
   local slots = async.semaphore(M.parallel)
   local done = 0
@@ -165,6 +171,7 @@ function M.run(names)
   end
   local updates = vim.tbl_keys(d.updates)
   table.sort(updates)
+  log.debug('check', 'done in %.1fms: updates %s; failed %s', d.ms, updates, vim.tbl_keys(d.failed))
   events.emit('Checked', { names = d.names, failed = vim.tbl_keys(d.failed), ms = d.ms, updates = updates })
   for name, err in vim.spairs(d.failed) do
     events.report(('could not fetch `%s`: %s'):format(name, err), vim.log.levels.WARN, name)

@@ -13,6 +13,7 @@ local events = require('pep.events')
 local git = require('pep.git')
 local progress = require('pep.progress')
 local state = require('pep.state')
+local log = require('pep.log')
 
 local api, uv = vim.api, vim.uv
 
@@ -122,15 +123,18 @@ local function clone_one(c)
     args[#args + 1] = '--filter=blob:none'
   end
   vim.list_extend(args, { '--origin', 'origin', c.spec.src, c.path })
+  log.debug('clone', '%s: clone %s (git %s)', c.spec.name, c.spec.src, tostring(gv))
   run(args, uv.cwd() or vim.fs.dirname(c.path), p, 'clone')
 
   local sha = target(c)
+  log.debug('clone', '%s: check out %s%s', c.spec.name, sha, c.rev and " (the lockfile's)" or '')
   progress.set(p, 45)
   run({ 'checkout', '--quiet', '--progress', sha }, c.path, p, 'files')
   local sub = { 'submodule', 'update', '--init', '--recursive' }
   if gv >= vim.version.parse('2.36.0') then
     sub[#sub + 1] = '--filter=blob:none'
   end
+  log.debug('clone', '%s: submodules', c.spec.name)
   run(sub, c.path)
 
   async.main()
@@ -138,9 +142,11 @@ local function clone_one(c)
   local doc = vim.fs.joinpath(c.path, 'doc')
   vim.fn.delete(vim.fs.joinpath(doc, 'tags'))
   if vim.fn.isdirectory(doc) == 1 then
+    log.debug('clone', '%s: help tags', c.spec.name)
     pcall(vim.cmd.helptags, { doc, magic = { file = false } })
   end
   progress.set(p, 100)
+  log.debug('clone', '%s: installed at %s', c.spec.name, sha)
   return sha
 end
 
@@ -148,6 +154,7 @@ end
 ---@async
 ---@param path string
 local function remove(path)
+  log.debug('clone', 'remove %s', path)
   for _ = 1, 5 do
     vim.fs.rm(path, { recursive = true, force = true })
     async.sleep(20)
@@ -160,6 +167,7 @@ end
 ---@param event 'PackChangedPre'|'PackChanged'
 ---@param list pep.Clone[]
 local function fire(event, list)
+  log.debug('clone', '%s for %d', event, #list)
   for _, c in ipairs(list) do
     local data = { active = false, kind = 'install', spec = vim.deepcopy(c.spec), path = c.path }
     api.nvim_exec_autocmds(event, { pattern = c.path, data = data })
@@ -191,6 +199,7 @@ local function install_script(c)
     return
   end
   local path = vim.fs.joinpath(c.path, script)
+  log.debug('clone', '%s: source its pkg.json install script %s', c.spec.name, path)
   local sourced, err = pcall(vim._with, { cwd = c.path, o = { runtimepath = vim.o.runtimepath } }, function()
     vim.cmd.packadd({ c.spec.name, bang = true })
     vim.cmd.source({ path, magic = { file = false, bar = false } })
@@ -223,6 +232,7 @@ function M.run(list)
     return res
   end
   local title = 'Installing plugins'
+  log.debug('clone', 'batch of %d, %d at a time', #list, M.parallel)
   async.main()
   fire('PackChangedPre', list)
   local slots = async.semaphore(M.parallel)
@@ -276,6 +286,7 @@ function M.run(list)
     else
       -- Not ok: closed, by :Pep cancel.
       res.failed[name] = (stopped[name] or not ok) and 'cancelled' or tostring(r.res)
+      log.debug('clone', '%s: failed: %s', name, res.failed[name])
       count(name)
       remove(x.c.path)
     end
@@ -291,6 +302,7 @@ function M.run(list)
     install_script(c)
   end
   report_progress(title, total, total, nil, 'done')
+  log.debug('clone', 'batch done: %d installed', #installed)
   return res
 end
 
@@ -302,6 +314,7 @@ function M.cancel(names)
   local res = {}
   for name, t in pairs(running) do
     if (not names or vim.list_contains(names, name)) and not t:completed() and not stopped[name] then
+      log.debug('clone', '%s: cancel', name)
       stopped[name] = true
       t:close()
       res[#res + 1] = name

@@ -8,6 +8,7 @@ local async = require('pep.async')
 local disk = require('pep.disk')
 local git = require('pep.git')
 local spec = require('pep.spec')
+local log = require('pep.log')
 
 local M = {}
 
@@ -81,10 +82,12 @@ end
 ---@param own? boolean pep itself
 local function add(dir, opts, own)
   if vim.fs.dirname(real(dir)) ~= real(disk.dir) then
+    log.debug('keep', '%s is not under %s: vim.pack does not keep it', dir, disk.dir)
     return
   end
   local src = origin_of(dir)
   if not src then
+    log.debug('keep', '%s has no origin remote: not kept', dir)
     return
   end
   local name = vim.fs.basename(dir)
@@ -122,6 +125,7 @@ function M.seed()
     if lock.plugins[name] == nil then
       local rev = k.loaded or vim.trim(git.run({ 'rev-parse', 'HEAD' }, k.path).stdout or '')
       if rev:find('^%x+$') then
+        log.debug('keep', 'seed: %s at %s into the lockfile', name, rev)
         lock.plugins[name], wrote = { src = k.src, rev = rev }, true
       end
     end
@@ -139,6 +143,12 @@ function M.collect(own_dir, self_opt)
   M.kept = {}
   if self_opt ~= false then
     add(own_dir, type(self_opt) == 'table' and self_opt or nil, true)
+  end
+  for name, k in pairs(M.kept) do
+    log.debug('keep', 'keeps %s at %s (loaded %s)', name, k.path, k.loaded or '?')
+  end
+  if next(M.kept) == nil then
+    log.debug('keep', 'keeps nothing (self = %s)', tostring(self_opt))
   end
 end
 
@@ -189,10 +199,12 @@ local function fetch(name, errs)
   if r.code ~= 0 then
     local err = vim.trim(r.stderr or '')
     errs[name] = err ~= '' and err or ('exit ' .. r.code)
+    log.debug('keep', 'fetch %s failed: %s', name, errs[name])
     return
   end
   local look = git.look(k.path, pin(k))
   local behind = look.rev ~= look.rev_to and look.rev_to or nil
+  log.debug('keep', '%s: at %s, newest %s', name, look.rev or '?', look.rev_to or '?')
   -- The newest release can be older than what is checked out, as on a fresh clone of
   -- the default branch: never move back on your behalf.
   if behind and k.self and k.version == nil and git.is_ancestor(behind, k.path) then
@@ -225,6 +237,7 @@ local function update()
   local these = vim.tbl_keys(behind)
   table.sort(these)
   -- vim.pack holds Neovim while it works, so only when there is something new.
+  log.debug('keep', 'update: behind %s', these)
   if #these == 0 then
     return {}, errs
   end

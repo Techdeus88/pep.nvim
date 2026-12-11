@@ -7,6 +7,7 @@
 local async = require('pep.async')
 local events = require('pep.events')
 local state = require('pep.state')
+local log = require('pep.log')
 
 local api, uv = vim.api, vim.uv
 
@@ -21,6 +22,7 @@ local count = 0
 ---@param t integer hrtime
 ---@param ok boolean
 function M.step(p, name, t, ok)
+  log.debug('loader', '%s: %s %s in %.1fms', p.name, name, ok and 'done' or 'failed', (uv.hrtime() - t) / 1e6)
   if events.has('Step') then
     events.emit('Step', { plugin = p, name = name, start = t, ms = (uv.hrtime() - t) / 1e6, ok = ok })
   end
@@ -61,6 +63,7 @@ function M.hook(p, name, ...)
   if type(fn) ~= 'function' then
     return true, nil
   end
+  log.debug('loader', '%s: %s', p.name, name)
   local ok, res = call(p, name, fn, p, ...)
   if not ok then
     res = ('%s: %s'):format(name, res)
@@ -127,6 +130,7 @@ local function configure(p)
   if d.config == true or opts ~= nil then
     local ok, err = call(p, 'config', function()
       local main = main_module(p)
+      log.debug('loader', '%s: config: require(%q).setup(opts)', p.name, main)
       p.main_used = main
       local mod = require(main)
       if type(mod) ~= 'table' or type(mod.setup) ~= 'function' then
@@ -136,6 +140,7 @@ local function configure(p)
     end)
     return ok, not ok and ('config: ' .. tostring(err)) or nil
   end
+  log.debug('loader', '%s: no opts and no config', p.name)
   return true
 end
 
@@ -249,16 +254,20 @@ function M.packadd(p)
   -- A running build only borrowed the path, so they ran only if startup came meanwhile.
   local borrowed = package.loaded['pep.build'] and require('pep.build').borrowed or {}
   if p.path and on_rtp(p.path) and (not borrowed[p.path] or sourced(p.path)) then
+    log.debug('loader', '%s: packadd: on the runtimepath already, its plugin/ files ran', p.name)
     return
   end
   -- While init.lua runs, Neovim's load-plugins step sources plugin/ and
   -- after/plugin/ later, in normal startup order; :packadd! only adds the path.
   if vim.v.vim_did_init == 0 then
+    log.debug('loader', '%s: packadd! %s (during init.lua: Neovim sources plugin/ later)', p.name, p.path)
     add(p, true)
     return
   end
+  log.debug('loader', '%s: packadd %s', p.name, p.path)
   add(p, false)
   if vim.v.vim_did_enter == 0 then
+    log.debug('loader', '%s: its after/plugin/ waits for VimEnter', p.name)
     if #late == 0 then
       api.nvim_create_autocmd('VimEnter', { once = true, callback = source_late })
     end
@@ -269,6 +278,7 @@ function M.packadd(p)
   source_after(p)
   -- :packadd sourced its ftdetect/; buffers opened before it never saw them.
   if #vim.fn.glob(p.path .. '/ftdetect/*.{vim,lua}', false, true) > 0 then
+    log.debug('loader', '%s: has ftdetect/: detecting filetypes again', p.name)
     for _, b in ipairs(api.nvim_list_bufs()) do
       if api.nvim_buf_is_loaded(b) and vim.bo[b].buftype == '' and vim.bo[b].filetype == '' then
         api.nvim_buf_call(b, function()
@@ -337,8 +347,10 @@ local function wait_builds(p, reason)
     local t = b.task and b.task.build
     if not t or t:completed() then
       -- Marked building with no task: a bug, but never wait forever on it.
+      log.debug('loader', '%s: %s is marked building with no build running', p.name, b.name)
       break
     end
+    log.debug('loader', '%s: waits for the build of %s', p.name, b.name)
     async.pawait(t)
     b = M.building(p)
   end
@@ -349,6 +361,7 @@ end
 ---@param reason string
 ---@return boolean loaded, string? cancelled why LoadPre stopped it
 local function run(p, reason)
+  log.debug('loader', '%s: load (%s), state %s', p.name, reason, p.state)
   if p.state ~= 'pending' then
     return p.state == 'loaded'
   end
@@ -361,6 +374,7 @@ local function run(p, reason)
   local pre = events.has('LoadPre') and events.emit('LoadPre', { plugin = p, reason = reason }) or {}
   if pre.cancel then
     local why = pre.cancel_reason or 'cancelled'
+    log.debug('loader', '%s: LoadPre cancelled it: %s', p.name, why)
     events.report(('`%s` not loaded: %s'):format(p.name, why))
     return false, why
   end
@@ -370,8 +384,10 @@ local function run(p, reason)
     local d = state.plugins[name]
     if p.cut and p.cut[name] then
       -- graph.lua cut this edge to break a cycle in your specs: started, not waited for.
+      log.debug('loader', '%s: dependency %s started, not waited for (a cycle)', p.name, name)
       M.load(d, 'dep of ' .. p.name)
     else
+      log.debug('loader', '%s: dependency %s first', p.name, name)
       local ok, err = async.pawait(M.load(d, 'dep of ' .. p.name))
       if not ok and err == async.CYCLE then
         -- A cycle no spec shows, through a config of yours.
@@ -417,7 +433,17 @@ local function run(p, reason)
   state.set(p, 'loaded', reason)
   -- Always emitted: it is also the `User pepLoad` autocmd.
   events.emit('Load', { plugin = p, reason = reason, ms = { packadd = (t1 - t0) / 1e6, config = (t2 - t1) / 1e6 } })
+  log.debug(
+    'loader',
+    '%s: loaded (%s) #%d: packadd %.1fms, config %.1fms',
+    p.name,
+    reason,
+    count,
+    (t1 - t0) / 1e6,
+    (t2 - t1) / 1e6
+  )
   if catch_up then
+    log.debug('loader', '%s: replay the events it missed', p.name)
     catch_up()
   end
   return true
@@ -435,6 +461,7 @@ function M.load(p, reason)
   -- The same task for every caller, finished or not. Only a plugin back to pending (a
   -- LoadPre that stopped it, a respec that revived it) gets a new one.
   if t and (not t:completed() or p.state ~= 'pending') then
+    log.debug('loader', '%s: %s asks; the load %s', p.name, reason, t:completed() and 'is over' or 'is under way')
     return t
   end
   return async.future('pep load ' .. p.name, function(handle)
@@ -464,6 +491,7 @@ end
 function M.load_at_once(p, reason)
   local t = M.load(p, reason)
   local ok, loaded, why = async.result(t)
+  log.debug('loader', '%s: at once (%s): %s', p.name, reason, ok == nil and 'still under way' or tostring(loaded))
   if ok == nil then
     -- Under way, and waiting on the very load asking: say so, it never ends otherwise.
     if async.cycle(t) then

@@ -8,6 +8,7 @@
 local async = require('pep.async')
 local events = require('pep.events')
 local spec = require('pep.spec')
+local log = require('pep.log')
 
 local api, uv = vim.api, vim.uv
 
@@ -64,6 +65,7 @@ end
 ---@param replay fun()
 ---@return vim.async.Task
 local function fire_all(plugins, reason, replay)
+  log.debug('trigger', '%s fired: load %s', reason, plugins)
   return async.spawn(
     'pep ' .. reason,
     ---@async
@@ -75,7 +77,10 @@ local function fire_all(plugins, reason, replay)
       end
       if moved then
         async.main()
+        log.debug('trigger', '%s: replay', reason)
         replay()
+      else
+        log.debug('trigger', '%s: nothing loaded, no replay', reason)
       end
     end
   )
@@ -246,6 +251,7 @@ end
 --- since the events that files already open have had.
 ---@return fun()
 function M.catch_up()
+  log.debug('handler', 'catch_up: noting the autocmds there before')
   local seen = {}
   for _, event in ipairs(file_events) do
     seen[event] = autocmd_ids(event)
@@ -752,7 +758,16 @@ local function run(when, fn)
   local info = debug.getinfo(src, 'S')
   local where = ('%s:%d'):format(vim.fs.basename(info.short_src), info.linedefined)
   local t = uv.hrtime()
+  log.debug('handler', '%s function at %s', when, where)
   local ok, err = xpcall(fn, events.traceback)
+  log.debug(
+    'handler',
+    '%s function at %s: %s in %.1fms',
+    when,
+    where,
+    ok and 'done' or 'failed',
+    (uv.hrtime() - t) / 1e6
+  )
   if not ok then
     events.report(('%s function at %s failed: %s'):format(when, where, err), vim.log.levels.ERROR)
   end
@@ -765,6 +780,7 @@ end
 --- so typing stays responsive. Plugins added meanwhile join the same pass.
 ---@async
 local function drain()
+  log.debug('later', 'queue: %d to go', #later_queue)
   local i = 1
   local start = uv.hrtime()
   while i <= #later_queue do
@@ -776,12 +792,16 @@ local function drain()
       -- Skipped: a plugin loaded meanwhile, as a dependency say, or moved off `later` by add().
       -- Not awaited: one waiting for its build does not hold up the rest.
       M.fire(x, 'later')
+    else
+      log.debug('later', '%s: skipped, %s', x.name, x.state)
     end
     if (uv.hrtime() - start) / 1e6 >= M.budget then
+      log.debug('later', 'budget of %dms spent at %d of %d: the editor runs a tick', M.budget, i - 1, #later_queue)
       async.tick()
       start = uv.hrtime()
     end
   end
+  log.debug('later', 'queue done')
   later_queue = {}
   if not later_done then
     later_done = true
@@ -792,6 +812,7 @@ end
 local function start_drain()
   -- While a first-start batch waits, so does the queue; start() runs again after it.
   if M.held or (later_task and not later_task:completed()) then
+    log.debug('later', 'queue not started: %s', M.held and 'held for the first start' or 'already working')
     return
   end
   later_task = async.spawn(
@@ -848,6 +869,7 @@ function M.start()
   started = true
   local q = now_queue
   now_queue = {}
+  log.debug('handler', 'start: %d now items, %d later items, held %s', #q, #later_queue, tostring(M.held))
   local plugins = vim.tbl_filter(function(x)
     return type(x) ~= 'function'
   end, q)
@@ -860,6 +882,7 @@ function M.start()
   for _, x in ipairs(q) do
     if type(x) == 'function' then
       if M.held then
+        log.debug('handler', 'now function waits for the first start')
         now_queue[#now_queue + 1] = x
       else
         run('now', x)
@@ -873,6 +896,7 @@ function M.start()
     return
   end
   -- With no UI coming there is no UIEnter; VimEnter is the moment there.
+  log.debug('later', 'queue starts at %s', M.ui_coming() and 'UIEnter' or 'VimEnter')
   api.nvim_create_autocmd(M.ui_coming() and 'UIEnter' or 'VimEnter', { once = true, callback = start_drain })
 end
 
@@ -967,12 +991,15 @@ end
 ---@param p pep.Plugin
 function M.arm(p)
   if p.when == 'now' then
+    log.debug('handler', '%s: arm: now', p.name)
     now_queue[#now_queue + 1] = p
   elseif p.when == 'later' then
+    log.debug('handler', '%s: arm: later', p.name)
     queue_later(p)
   else
     -- No triggers: it loads when a plugin that depends on it does, or by hand.
     M.parse(p)
+    log.debug('handler', '%s: arm: triggers %s', p.name, p.triggers or 'none, it loads with a dependent')
     p.armed = {}
     for name in pairs(p.triggers or {}) do
       -- Marked first, so a partly failed arm is still undone.
@@ -992,6 +1019,9 @@ end
 ---@param p pep.Plugin
 ---@param loading? boolean
 function M.disarm(p, loading)
+  if p.armed and next(p.armed) then
+    log.debug('handler', '%s: disarm %s%s', p.name, vim.tbl_keys(p.armed), loading and ', it loads' or '')
+  end
   for name in pairs(p.armed or {}) do
     call('disarm', name, p, loading)
   end

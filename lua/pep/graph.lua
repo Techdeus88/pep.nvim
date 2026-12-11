@@ -72,6 +72,15 @@ function M.build(list, plugins)
       visit(p)
     end
   end
+  local log = require('pep.log')
+  if log.debug_on then
+    local order = vim.list_slice(list)
+    M.sort(order)
+    log.debug('graph', 'load order: %s', order)
+    for _, path in ipairs(cycles) do
+      log.debug('graph', 'cycle: %s', table.concat(path, ' -> '))
+    end
+  end
   return cycles
 end
 

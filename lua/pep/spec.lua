@@ -6,6 +6,7 @@
 local M = {}
 local events = require('pep.events')
 local state = require('pep.state')
+local log = require('pep.log')
 ---@class pep.Key: vim.keymap.set.Opts
 ---@field [1] string lhs
 ---@field [2]? string|function rhs; omitted when the plugin maps lhs itself
@@ -557,6 +558,7 @@ local function make(e, dep_of, batch)
 
   local p = state.plugins[name]
   if p then
+    log.debug('spec', '%s: merged with its spec from %s (state %s)', name, p.origin and p.origin.file or '?', p.state)
     merge_into(p, spec, e, dep_of, deps, batch)
     return p
   end
@@ -581,11 +583,23 @@ function M.register(entries)
   for _, e in ipairs(entries) do
     make(e, nil, batch)
   end
+  log.debug('spec', 'register: %d entries', #entries)
   for _, p in ipairs(batch.touched) do
     -- Now every spec is in: an earlier one's load may not hold any more.
     local notes = {}
     fill(p, p.spec, p.origin, p.dep_only == true, notes)
     report(p.name, p.origin, notes)
+    log.debug(
+      'spec',
+      '%s: load %s (when %s)%s%s from %s%s',
+      p.name,
+      p.load,
+      p.when,
+      #p.deps > 0 and (', deps ' .. table.concat(p.deps, ', ')) or '',
+      p.dir and (', dir ' .. p.dir) or '',
+      p.origin and p.origin.file or '?',
+      p.dep_only and ', only as a dependency' or ''
+    )
     -- Bare-name deps can point at a spec declared later, so they are checked last.
     for i = #p.deps, 1, -1 do
       if not state.plugins[p.deps[i]] then
@@ -594,6 +608,7 @@ function M.register(entries)
       end
     end
   end
+  log.debug('spec', 'register: %d added, %d respecced', #batch.added, #batch.respecced)
   return batch.added, batch.respecced
 end
 
@@ -645,6 +660,7 @@ local function files(root)
     end
   end
   table.sort(res)
+  log.debug('spec', 'root %s: %d files', root, #res)
   return res
 end
 
@@ -693,8 +709,10 @@ end
 function M.collect(roots, origin)
   local out = {}
   roots = flatten(roots, origin)
+  log.debug('spec', 'collect: %d roots', #roots)
   for _, root in ipairs(roots) do
     if type(root) == 'table' then
+      log.debug('spec', 'inline specs from %s', origin and origin.file or '?')
       push(out, root, origin)
     else
       local list = files(root)
@@ -712,9 +730,11 @@ function M.collect(roots, origin)
         if chunk then
           ok, res = pcall(chunk)
         end
+        local before = #out
         if ok then
           ok, res = pcall(push, out, res, { file = file }, root)
         end
+        log.debug('spec', '%s: %s', file, ok and (#out - before .. ' specs') or ('broken: ' .. tostring(res)))
         if not ok then
           M.broken[#M.broken + 1] = file
           events.report(tostring(res), vim.log.levels.ERROR)
@@ -725,6 +745,7 @@ function M.collect(roots, origin)
   if events.has('Collected') then
     out = events.emit('Collected', { entries = out, origin = origin }).entries
   end
+  log.debug('spec', 'collect: %d specs', #out)
   return out
 end
 

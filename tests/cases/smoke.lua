@@ -52,4 +52,15 @@ H.after_startup(function()
   H.wait(function()
     return H.plugin('beta.nvim').state == 'loaded'
   end, 'the later plugin')
+  local log = require('pep.log')
+  H.wait(function()
+    local f = io.open(log.path)
+    local text = f and f:read('*a') or ''
+    if f then
+      f:close()
+    end
+    return text:find('installed 4 plugins', 1, true) ~= nil
+  end, 'the report in the log')
+  local text = table.concat(vim.fn.readfile(log.path), '\n')
+  H.eq(text:find(' DEBUG ', 1, true), nil, 'no debug lines unless debug is on')
 end)

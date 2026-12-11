@@ -17,6 +17,7 @@ local loader = require('pep.loader')
 local modules = require('pep.modules')
 local spec = require('pep.spec')
 local state = require('pep.state')
+local log = require('pep.log')
 
 local levels, hrtime = vim.log.levels, vim.uv.hrtime
 local M = {}
@@ -32,6 +33,7 @@ local M = {}
 ---@field self? boolean|table keep pep itself updated through vim.pack; a table pins it; default true
 ---@field module? boolean require() of a plugin's module loads the plugin; default true
 ---@field disable_runtime? string[] list of runtime plugins to disable; default {}
+---@field debug? boolean log every step pep takes to pep.log (:Pep log); default false
 ---@field specs? string|(string|pep.Spec|pep.Spec[]|pep.Import)[]|pep.Import module paths, directories or
 ---or specs; default { import = { "plugins" } }
 
@@ -43,6 +45,7 @@ M.default_opts = {
   self = true,
   disable_runtime = {},
   module = true,
+  debug = false,
   specs = {
     import = { 'plugins' },
   },
@@ -58,6 +61,7 @@ local option_types = {
   build_timeout = { 'number' },
   confirm = { 'boolean' },
   module = { 'boolean' },
+  debug = { 'boolean' },
   self = { 'boolean' },
   defer = { 'boolean', 'function' },
   dev = { 'string', nil },
@@ -78,6 +82,7 @@ end
 --- Done: setup() has read the specs and loaded the `now` plugins. When a batch
 --- waits for the UI, that is once the batch has installed and started.
 local function done()
+  log.debug('setup', 'Done')
   events.emit('Done', {})
 end
 
@@ -144,6 +149,7 @@ local function disable_runtime(names)
       )
     end
   end
+  log.debug('setup', 'disable_runtime: %s', #M.runtime_off > 0 and table.concat(M.runtime_off, ', ') or 'none known')
   if #M.runtime_off == 0 then
     return
   end
@@ -152,6 +158,7 @@ local function disable_runtime(names)
     desc = 'pep: skip the runtime plugins in disable_runtime',
     callback = function(ev)
       if off[vim.fn.fnamemodify(ev.match, ':t:r')] then
+        log.debug('setup', 'disable_runtime: skipped %s', ev.match)
         return
       end
       -- A SourceCmd stands in for Neovim's own sourcing, which fires these; without
@@ -178,6 +185,7 @@ M.own_dir = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(debug.getinfo(1, 'S').s
 ---@param name string
 ---@param start integer hrtime
 local function phase(name, start)
+  log.debug('phase', '%s: %.1fms', name, (hrtime() - start) / 1e6)
   if events.has('Phase') then
     events.emit('Phase', { name = name, ms = (hrtime() - start) / 1e6, start = start })
   end
@@ -199,9 +207,11 @@ local function enabled(p)
       if not ok then
         events.report(('`%s`: %s raised, so it stays on: %s'):format(p.name, k, res), levels.WARN)
       elseif res == false then
+        log.debug('setup', '%s: off, its %s function returned false', p.name, k)
         return false, k
       end
     elseif v == false then
+      log.debug('setup', '%s: off, %s = false', p.name, k)
       return false, k
     end
   end
@@ -229,16 +239,21 @@ end
 --- With `footer`, the question is about pep itself, which has no row: the footer asks.
 ---@param req pep.AskReq
 function M.ask(req)
+  log.debug('ask', '%s %s?', req.verb, table.concat(req.names or {}, ', '))
   local d = { verb = req.verb, names = req.names, done = req.done, footer = req.footer }
   if events.has('Ask') then
     events.emit('Ask', d)
   end
   if d.handled then
+    log.debug('ask', 'a feature asks')
     return
   elseif req.fallback then
+    log.debug('ask', 'the fallback asks')
     return req.fallback()
   end
-  req.done(vim.fn.confirm(req.question, '&Yes\n&No', 2) == 1)
+  local yes = vim.fn.confirm(req.question, '&Yes\n&No', 2) == 1
+  log.debug('ask', 'answered %s', yes and 'yes' or 'no')
+  req.done(yes)
 end
 
 --- ask(), waited for: whether the answer was yes.
@@ -266,8 +281,10 @@ local function ask_install(install, confirm)
     end
   end
   if #missing == 0 or not events.has('Ask') then
+    log.debug('install', 'ask: nothing to ask (%d missing)', #missing)
     return confirm
   end
+  log.debug('install', 'ask: install %s?', table.concat(missing, ', '))
   local handled, yes = false, false
   async.callback(function(answered)
     local d = events.emit('Ask', {
@@ -284,8 +301,10 @@ local function ask_install(install, confirm)
     end
   end)
   if not handled then
+    log.debug('install', 'ask: no feature asked; vim.pack may ask')
     return confirm
   end
+  log.debug('install', 'ask: answered %s', yes and 'yes' or 'no')
   return not yes and 'no' or false
 end
 
@@ -302,6 +321,15 @@ local function install_all(install, confirm, release)
       missing[#missing + 1] = p.name
     end
   end
+  log.debug(
+    'install',
+    'batch of %d: %d missing [%s], confirm %s%s',
+    #install,
+    #missing,
+    table.concat(missing, ', '),
+    tostring(confirm),
+    release and ", makes vim.pack's first call" or ''
+  )
   if #missing > 0 and events.has('Installing') then
     events.emit('Installing', { names = missing })
   end
@@ -314,6 +342,7 @@ local function install_all(install, confirm, release)
       state.set(p, 'failed', 'install')
     end
   end
+  log.debug('install', 'batch done: %d failed [%s]', #failed, table.concat(failed, ', '))
   if #missing > 0 then
     local d = { names = missing, failed = failed, ms = (hrtime() - t) / 1e6 }
     if events.has('Installed') then
@@ -339,6 +368,7 @@ local function drop_unneeded()
     for _, p in ipairs(state.list) do
       local waiting = p.state == 'registered' or p.state == 'pending'
       if waiting and p.dep_only and listed[p.name] and not needed[p.name] then
+        log.debug('setup', '%s: off, only plugins that are off need it', p.name)
         handler.disarm(p)
         state.set(p, 'disabled', 'unneeded')
         changed = true
@@ -357,6 +387,7 @@ local function revive_needed(install, respecced)
     for _, name in ipairs(queue[i].deps) do
       local d = state.plugins[name]
       if d and d.state == 'disabled' and d.reason == 'unneeded' then
+        log.debug('setup', '%s: back on, %s needs it', d.name, queue[i].name)
         d.reason = nil
         state.set(d, 'registered')
         install[#install + 1] = d
@@ -409,6 +440,13 @@ local function to_defer(plugins)
     defer = not ok or res ~= false
   end
   if defer == false or vim.v.vim_did_enter == 1 or not M.ui_coming() then
+    log.debug(
+      'setup',
+      'defer: none (defer %s, started %s, UI coming %s)',
+      tostring(defer),
+      tostring(vim.v.vim_did_enter == 1),
+      tostring(M.ui_coming())
+    )
     return {}
   end
   local missing = vim.tbl_filter(function(p)
@@ -416,8 +454,10 @@ local function to_defer(plugins)
   end, plugins)
   -- The lockfile matters only before vim.pack's first call of the session.
   if #missing > 0 and not disk.idle() and #disk.locked_missing() > 0 then
+    log.debug('setup', 'defer: all %d, the lockfile lists plugins not on disk', #plugins)
     return plugins
   end
+  log.debug('setup', 'defer: the missing ones, %s', missing)
   return missing
 end
 
@@ -452,6 +492,7 @@ end
 ---@param install pep.Plugin[]
 ---@param respecced? pep.Plugin[] pending plugins armed by a spec that has since changed
 local function start(install, respecced)
+  log.debug('start', 'start %s; respecced %s', install, respecced or {})
   local t = hrtime()
   for _, p in ipairs(respecced or {}) do
     handler.disarm(p)
@@ -468,6 +509,7 @@ local function start(install, respecced)
   end
   for _, p in ipairs(install) do
     if p.state == 'registered' then
+      log.debug('start', '%s: init, then arm', p.name)
       local ok, err = loader.hook(p, 'init')
       if not ok then
         events.report(('`%s` %s'):format(p.name, err), levels.ERROR, p.name)
@@ -482,6 +524,7 @@ local function start(install, respecced)
   build.release()
 
   t = hrtime()
+  log.debug('start', 'handler.start: now plugins, then the later queue')
   handler.start()
   phase('now', t)
 end
@@ -494,6 +537,7 @@ end
 ---@param respecced? pep.Plugin[]
 ---@return vim.async.Task now the session's start
 local function activate(added, confirm, respecced)
+  log.debug('activate', 'added %s; respecced %s', added, respecced or {})
   modules.set((M.opts or M.default_opts).module ~= false)
   local install, off = {}, {}
   for _, p in ipairs(added) do
@@ -520,8 +564,10 @@ local function activate(added, confirm, respecced)
     events.report(msg)
   end
 
+  log.debug('activate', 'install %s', install)
   if deferred then
     -- add() while a batch waits: it joins the batch.
+    log.debug('activate', 'a batch waits for the UI: these join it')
     vim.list_extend(deferred.plugins, install)
     return async.spawn('pep respec', start, {}, respecced)
   end
@@ -531,6 +577,7 @@ local function activate(added, confirm, respecced)
     or vim.tbl_filter(function(p)
       return not vim.list_contains(wait, p)
     end, install)
+  log.debug('activate', 'now %s; wait for the UI %s', now, wait)
   if #wait > 0 then
     -- When the whole batch waits (a first start, a new machine), pep.now() and
     -- pep.later() functions wait with it; when only some plugins are missing, the rest started.
@@ -545,14 +592,17 @@ local function activate(added, confirm, respecced)
       'pep first start',
       ---@async
       function()
+        log.debug('first start', 'waiting for the UI with %d plugins', #wait)
         async.entered(M.ui_coming())
         -- After the UI has drawn once.
         async.tick()
         local d = deferred --[[@as table]]
         deferred = nil
+        log.debug('first start', 'UI up: install %s', d.plugins)
         install_all(d.plugins, ask_install(d.plugins, d.confirm), true)
         handler.held = false
         start(d.plugins)
+        log.debug('first start', 'done')
         if d.done then
           done()
         end
@@ -569,9 +619,11 @@ local function activate(added, confirm, respecced)
         install_all(now, ask_install(now, confirm))
       elseif #install == 0 and next(keep.kept) and not disk.idle() then
         -- None of yours to add: pep and its extensions still go to vim.pack.
+        log.debug('activate', 'nothing of yours to add: pep itself to vim.pack')
         disk.add({})
       end
       start(now, respecced)
+      log.debug('activate', 'started')
     end
   )
   return task
@@ -597,12 +649,15 @@ local function register(name, read, after)
     'pep ' .. name,
     ---@async
     function()
+      log.debug('register', '%s: waits its turn', name)
       in_turn:acquire()
+      log.debug('register', '%s: reading specs', name)
       do
         local ok, err = pcall(
           ---@async
           function()
             local added, respecced = read()
+            log.debug('register', '%s: %d added, %d respecced; checking the graph', name, #added, #(respecced or {}))
             require('pep.graph').check(events.report)
             local task = activate(added, M.opts.confirm, respecced)
             if after then
@@ -612,6 +667,7 @@ local function register(name, read, after)
             async.pawait(task)
           end
         )
+        log.debug('register', '%s: %s', name, ok and 'done' or ('failed: ' .. tostring(err)))
         modules.registering = modules.registering - 1
         in_turn:release()
         if not ok and err ~= 'closed' then
@@ -630,6 +686,18 @@ function M.setup(opts)
     return
   end
   M.opts = vim.tbl_deep_extend('force', M.default_opts, type(opts) == 'table' and opts or {})
+  if M.opts.debug == true then
+    log.debug_on = true
+  end
+  log.debug(
+    'setup',
+    'setup() from %s; Neovim %s; started %s; UI coming %s',
+    (caller() or {}).file or '?',
+    tostring(vim.version()),
+    tostring(vim.v.vim_did_enter == 1),
+    tostring(M.ui_coming())
+  )
+  log.debug('setup', 'options %s', vim.tbl_extend('force', M.opts, { specs = '…' }))
   if _G.pep == nil then
     _G.pep = M
   end
@@ -645,14 +713,17 @@ function M.setup(opts)
     'setup',
     ---@async
     function()
+      log.debug('setup', 'keep: pep itself from %s', M.own_dir)
       keep.collect(M.own_dir, M.opts.self)
       local t = hrtime()
       local added, respecced = spec.register(keep.drop(spec.collect(M.opts.specs, origin)))
+      log.debug('setup', 'specs: %d plugins registered in all', #state.list)
       phase('specs', t)
       return added, respecced
     end,
     function(task)
       if deferred then
+        log.debug('setup', 'Done comes once the batch waiting for the UI has started')
         deferred.done = true
       else
         task:on_complete(function()
@@ -670,6 +741,7 @@ function M.add(specs)
     return events.report('add(): call setup() first', levels.ERROR)
   end
   local origin = caller()
+  log.debug('add', 'add() from %s', origin and origin.file or '?')
   register(
     'add',
     ---@async
@@ -693,6 +765,7 @@ end
 ---@param names? string[]
 ---@return string[] stopped
 function M.cancel(names)
+  log.debug('cancel', 'cancel %s', names and table.concat(names, ', ') or 'all')
   return require('pep.clone').cancel(names)
 end
 
@@ -718,6 +791,7 @@ function M.install()
           deleted[#deleted + 1] = p
         end
       end
+      log.debug('install', 'install(): failed %s; deleted %s', failed, deleted)
       if #failed == 0 and #deleted == 0 then
         events.report('nothing to install')
         return {}
@@ -741,6 +815,7 @@ end
 ---@param name string
 ---@return boolean loaded
 function M.load(name)
+  log.debug('load', 'load(%s)', name)
   local task = async.spawn(
     'pep load() ' .. name,
     ---@async
@@ -761,6 +836,7 @@ function M.load(name)
   )
   -- The one place pep blocks: you asked, and want the answer now.
   local ok, loaded = async.block(task)
+  log.debug('load', 'load(%s): %s', name, ok and loaded == true and 'loaded' or 'not loaded')
   return ok and loaded == true
 end
 

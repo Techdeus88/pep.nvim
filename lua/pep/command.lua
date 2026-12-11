@@ -17,6 +17,7 @@
 local async = require('pep.async')
 local events = require('pep.events')
 local state = require('pep.state')
+local log = require('pep.log')
 
 local levels = vim.log.levels
 
@@ -56,6 +57,7 @@ local function run(name, fn)
         async.tick()
       end
       local ok, err = pcall(fn)
+      log.debug('command', ':Pep %s %s', name, ok and 'done' or ('failed: ' .. tostring(err)))
       if not ok and err ~= 'closed' then
         events.report((':%s: %s'):format(name, err), levels.ERROR)
       end
@@ -344,6 +346,7 @@ end
 function M.run(fargs, bang)
   local sub = fargs[1] or 'status'
   local fn = subs[sub]
+  log.debug('command', ':Pep%s %s', bang and '!' or '', table.concat(fargs, ' '))
   if not fn then
     local all = vim.tbl_keys(subs)
     table.sort(all)

@@ -149,6 +149,9 @@ function M.on(name, fn, opts)
   return sub.off
 end
 
+-- Events too frequent for a debug line each.
+local quiet_events = { Progress = true, BuildOutput = true, Report = true, Message = true }
+
 ---@param list? pep.Sub[]
 ---@param name string
 ---@param data table
@@ -181,6 +184,18 @@ end
 ---@return table data the payload, as the subscribers left it
 function M.emit(name, data)
   data = data or {}
+  -- Not the noisy ones: each percent of a clone, each line of a build's output; and not
+  -- Report, which the log has already.
+  if not quiet_events[name] and logs.debug_on then
+    local p = data.plugin
+    logs.debug(
+      'event',
+      '%s%s%s',
+      name,
+      p and (' ' .. (type(p) == 'table' and p.name or tostring(p))) or '',
+      data.reason and (' (' .. tostring(data.reason) .. ')') or ''
+    )
+  end
   dispatch(subs[name], name, data)
   dispatch(subs['*'], name, data)
   -- Not for a debug line: the log keeps those, and one per step would run this for each.
