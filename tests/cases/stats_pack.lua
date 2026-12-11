@@ -1,0 +1,41 @@
+-- pep.stats({ pack = true }) on a first start, as a dashboard asks for it while the batch
+-- still waits for the UI. vim.pack reads its lockfile once, at its first call: a call from
+-- stats() would be that one, and vim.pack would then clone over what pep installed, fail,
+-- and delete it.
+local H = dofile(vim.env.PEP_ROOT .. '/tests/helpers.lua')
+local pep, events, disk = require('pep'), require('pep.events'), require('pep.disk')
+
+-- Headless Neovim never gets a UI; pretend one is coming, and send UIEnter by hand.
+pep.ui_coming = function()
+  return true
+end
+
+local installed ---@type { names: string[], failed: string[] }?
+events.on('Installed', function(d)
+  installed = d
+end)
+
+pep.setup({
+  confirm = false,
+  specs = { { { H.src('early'), load = 'now' }, { H.src('beta.nvim') } } },
+})
+
+H.after_startup(function()
+  H.eq(H.plugin('early').state, 'registered', 'the batch waits for the UI')
+  H.eq(pep.stats({ pack = true }).pack, nil, 'no pack list before vim.pack is set up')
+
+  vim.api.nvim_exec_autocmds('UIEnter', {})
+  H.wait(function()
+    return installed ~= nil and H.plugin('beta.nvim').state == 'loaded'
+  end, 'the batch to install and start')
+  H.eq(installed and installed.failed, {}, 'everything installed')
+  for _, name in ipairs({ 'early', 'beta.nvim' }) do
+    H.eq(vim.uv.fs_stat(vim.fs.joinpath(disk.dir, name, 'plugin')) ~= nil, true, name .. ' is still on disk')
+  end
+  H.eq(H.plugin('early').state, 'loaded', 'and loaded')
+
+  local names = vim.tbl_map(function(d)
+    return d.spec.name
+  end, pep.stats({ pack = true }).pack or {})
+  H.eq(vim.list_contains(names, 'early') and vim.list_contains(names, 'beta.nvim'), true, 'then stats() lists them')
+end)
