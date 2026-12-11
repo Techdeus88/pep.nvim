@@ -97,10 +97,38 @@ local deferred
 --- It counts from your `start_time`, or, with none, from when the OS started Neovim, which
 --- also covers Neovim's own startup before init.lua. `source` says which: 'init' for
 --- `start_time`, 'os', or 'cpu' where the OS could not say (CPU time so far: a few ms short).
----@return { startup_ms: number, source: 'init'|'os'|'cpu' }
-function M.stats()
+---@return { startup_ms: number, source: 'init'|'os'|'cpu', plugins: table<string, pep.Plugin>, list: pep.Plugin[] } }
+---@param opts? { plugins?: boolean, pack?: boolean } what to add beyond the startup time
+function M.stats(opts)
+  opts = opts or {}
   local start, source = M.start_time()
-  return { startup_ms = state.startup_ms or (vim.uv.hrtime() - start) / 1e6, source = source }
+  local s = { startup_ms = state.startup_ms or (vim.uv.hrtime() - start) / 1e6, source = source }
+  if opts.plugins then
+    s.plugins = vim.tbl_map(function(p)
+      return {
+        name = p.name,
+        src = p.src,
+        version = p.version,
+        spec = vim.deepcopy(p.data),
+        origin = p.origin, -- what you declared, and where
+        load = p.load,
+        when = p.when,
+        deps = p.deps,
+        state = p.state,
+        reason = p.reason,
+        order = p.order, -- what happened this session
+        path = p.path,
+        rev = p.rev,
+        err = p.err,
+      }
+    end, state.list)
+  end
+  -- No git, and never while vim.pack is writing: nil then, ask again later.
+  if opts.pack and async.pack_busy == 0 then
+    local ok, list = pcall(vim.pack.get, nil, { info = false })
+    s.pack = ok and list or nil
+  end
+  return s
 end
 
 --- What the startup stat counts from, as a `vim.uv.hrtime()` value, and where it came from.
