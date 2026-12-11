@@ -34,6 +34,8 @@ local M = {}
 ---@field module? boolean require() of a plugin's module loads the plugin; default true
 ---@field disable_runtime? string[] list of runtime plugins to disable; default {}
 ---@field debug? boolean log every step pep takes to pep.log (:Pep log); default false
+---@field start_time? integer `vim.uv.hrtime()` your init.lua took on its first line, for `stats()`;
+---default: when the OS started Neovim
 ---@field specs? string|(string|pep.Spec|pep.Spec[]|pep.Import)[]|pep.Import module paths, directories or
 ---or specs; default { import = { "plugins" } }
 
@@ -43,7 +45,17 @@ M.default_opts = {
   defer = true,
   build_timeout = 300,
   self = true,
-  disable_runtime = {},
+  -- Process start, for the startup stat. Only the host's own `init.lua` can take it (this
+  -- plugin is not loaded yet at that moment), so it is passed in rather than measured here.
+  -- Without it, stats() counts from when the OS started the process (pep.clock).
+  start_time = nil,
+  disable_runtime = {
+    'gzip',
+    'tarPlugin',
+    '2html_plugin',
+    'tutor_mode_plugin',
+    'zipPlugin',
+  },
   module = true,
   debug = false,
   specs = {
@@ -67,11 +79,68 @@ local option_types = {
   dev = { 'string', nil },
   disable_runtime = { 'table', 'string' },
   specs = { 'table', 'string' },
+  start_time = { 'number' },
 }
 
 ---@type { plugins: pep.Plugin[], confirm?: boolean, done?: boolean }? the batch waiting for the UI;
 --- an add() meanwhile joins it
 local deferred
+
+--- Time from the host's process start to a usable editor, frozen at UIEnter — the same point
+--- every other manager measures to, before any VeryLazy work.
+---
+--- ASKED EARLIER, IT STILL ANSWERS. A dashboard paints before UIEnter and asks then; returning nil
+--- there sent it to its own fallback, which measures elapsed time at the moment of asking — and on
+--- a redraw seconds later that reads as a 14-second startup. Before the freeze this returns the
+--- live elapsed time, which is the honest answer to "how long has starting taken so far".
+---
+--- It counts from your `start_time`, or, with none, from when the OS started Neovim, which
+--- also covers Neovim's own startup before init.lua. `source` says which: 'init' for
+--- `start_time`, 'os', or 'cpu' where the OS could not say (CPU time so far: a few ms short).
+---@return { startup_ms: number, source: 'init'|'os'|'cpu' }
+function M.stats()
+  local start, source = M.start_time()
+  return { startup_ms = state.startup_ms or (vim.uv.hrtime() - start) / 1e6, source = source }
+end
+
+--- What the startup stat counts from, as a `vim.uv.hrtime()` value, and where it came from.
+---@return integer start
+---@return 'init'|'os'|'cpu' source
+function M.start_time()
+  local t = M.opts and M.opts.start_time
+  local os_start, source = require('pep.clock').process_start()
+  -- One from another clock (os.time(), say) is in the future, or before Neovim started.
+  -- The CPU fallback reads late, so only the OS start is a floor.
+  if type(t) == 'number' and t <= vim.uv.hrtime() and (source ~= 'os' and t > 0 or t >= os_start - 10e6) then
+    return t, 'init'
+  end
+  return os_start, source
+end
+
+--- Freeze the startup stat at whichever comes first: UIEnter is where a usable editor is,
+--- but headless Neovim never fires it, and a dashboard can draw before it.
+local function freeze_startup()
+  local function freeze(why)
+    if state.startup_ms == nil then
+      local start, source = M.start_time()
+      state.startup_ms = (vim.uv.hrtime() - start) / 1e6
+      log.debug('stats', 'startup %.1fms at %s, from %s', state.startup_ms, why, source)
+    end
+  end
+  if vim.v.vim_did_enter == 1 then
+    -- setup() after startup: it is over, so this is as close as pep can tell.
+    return freeze('setup')
+  end
+  -- The OS is asked now, so the CPU fallback reads as early as it can.
+  M.start_time()
+  vim.api.nvim_create_autocmd({ 'UIEnter', 'VimEnter' }, {
+    group = vim.api.nvim_create_augroup('pep.stats', { clear = true }),
+    callback = function(ev)
+      freeze(ev.event)
+      return true
+    end,
+  })
+end
 
 --- Whether a UI will attach. Replaceable for tests.
 ---@return boolean
@@ -707,6 +776,7 @@ function M.setup(opts)
     events.report(msg, levels.WARN)
   end
   build.timeout = M.opts.build_timeout * 1000
+  freeze_startup()
   spec.dev_dir = M.opts.dev and vim.fs.normalize(M.opts.dev) or nil
   local origin = caller()
   register(

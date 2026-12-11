@@ -11,6 +11,9 @@ local M = {}
 ---| 'loaded'
 ---| 'failed'     install or load failed; `failed_in` says which
 
+---@type number|nil  ms from the host's `start_time` to UIEnter, i.e. time to a usable editor
+M.startup_ms = nil
+
 ---@alias pep.Load 'now'|'later'|'now_if_args'|'later_if_args'|'trigger'
 ---@alias pep.When 'now'|'later'|'trigger'
 ---@alias pep.Activity 'installing'|'updating'|'deleting'|'building'|'checking'
