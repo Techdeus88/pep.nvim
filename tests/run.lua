@@ -133,6 +133,15 @@ vim.api.nvim_create_user_command('ArgyGo', function(a) vim.g.argy = a.args end, 
     ['lua/twin.lua'] = 'return { top = true }',
     ['lua/twin/defaults.lua'] = 'return { defaults = true }',
   },
+  -- A dotted name that is the module's path, the way the standalone mini plugins ship.
+  ['dotty.ai'] = {
+    ['lua/dotty/ai.lua'] = 'return { setup = function(o) vim.g.dotty_opts = o end }',
+  },
+  -- One module as a file and a folder, named unlike the plugin.
+  ['pairy'] = {
+    ['lua/other.lua'] = 'return { setup = function(o) vim.g.pairy_opts = o end }',
+    ['lua/other/util.lua'] = 'return {}',
+  },
 }
 
 local function sh(cmd, cwd)

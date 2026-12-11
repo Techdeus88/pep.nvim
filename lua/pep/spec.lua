@@ -23,9 +23,9 @@ local log = require('pep.log')
 ---@field keys? string|(string|pep.Key)[]
 ---@field init? fun(p: pep.Plugin) every startup, before the plugin loads
 ---@field build? string|fun(p: pep.Plugin, done?: fun(ok: boolean, msg?: string)) after install and update
----@field opts? table|fun(p: pep.Plugin, opts: table): table?
+---@field opts? false|table|fun(p: pep.Plugin, opts: table): table?
 ---@field main? string module whose setup() gets opts; guessed from the name
----@field config? true|fun(p: pep.Plugin, opts: table) replaces the default setup(opts) call
+---@field config? boolean|fun(p: pep.Plugin, opts: table) replaces the default setup(opts) call; false: no call
 ---@field after? fun(p: pep.Plugin) after the plugin loaded and its config ran
 ---@field replay? boolean a `later` plugin's autocmds also run for files already open
 ---@field module? boolean false: require() of its modules does not load it
@@ -400,6 +400,10 @@ end
 ---@param new any
 ---@return any
 local function merged_opts(old, new)
+  -- `opts = false` drops what came before it, and adds nothing to what comes after.
+  if new == false or old == false then
+    return new
+  end
   if type(old) ~= 'function' and type(new) ~= 'function' then
     if type(old) == 'table' and type(new) == 'table' then
       return vim.tbl_deep_extend('force', old, new)

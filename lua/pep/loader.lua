@@ -78,22 +78,39 @@ local function norm(s)
 end
 
 --- The module whose setup() gets opts: `main`, the one in lua/ named like the
---- plugin or its repo, or the only one there.
+--- plugin or its repo, the one its dotted name is the path of (`mini.ai` is
+--- lua/mini/ai.lua), or the only one there.
 ---@param p pep.Plugin
 ---@return string
 local function main_module(p)
   if p.data.main then
     return p.data.main
   end
-  local wanted = { norm(p.name), norm(p.src:gsub('%.git$', ''):match('[^/]+$') or '') }
-  local mods = {}
-  for entry, kind in vim.fs.dir(vim.fs.joinpath(p.path, 'lua')) do
+  local lua = vim.fs.joinpath(p.path, 'lua')
+  local names = { p.name, p.src:gsub('%.git$', ''):match('[^/]+$') or '' }
+  local wanted = { norm(names[1]), norm(names[2]) }
+  local mods, seen = {}, {}
+  for entry, kind in vim.fs.dir(lua) do
+    if kind == 'link' then
+      local stat = uv.fs_stat(vim.fs.joinpath(lua, entry))
+      kind = stat and stat.type or kind
+    end
     local mod = kind == 'directory' and entry or entry:match('^(.+)%.lua$')
-    if mod then
+    -- `other.lua` beside `other/` is one module, not two.
+    if mod and not seen[mod] then
+      seen[mod] = true
       if norm(mod) == wanted[1] or norm(mod) == wanted[2] then
         return mod
       end
       mods[#mods + 1] = mod
+    end
+  end
+  for _, name in ipairs(names) do
+    if name:find('.', 1, true) then
+      local file = vim.fs.joinpath(lua, (name:gsub('%.', '/')))
+      if uv.fs_stat(file .. '.lua') or uv.fs_stat(file .. '/init.lua') then
+        return name
+      end
     end
   end
   if #mods == 1 then
@@ -104,6 +121,7 @@ local function main_module(p)
 end
 
 --- opts, then config: config(p, opts), or require(main).setup(opts). Each may await.
+--- `opts = false` is no opts; `config = false` calls no setup(), whatever opts say.
 ---@async
 ---@param p pep.Plugin
 ---@return boolean ok, string? err
@@ -117,17 +135,24 @@ local function configure(p)
     if not ok then
       return false, res
     end
-    opts = res == nil and given or res
-    if type(opts) ~= 'table' then
+    if res == nil then
+      res = given
+    end
+    if type(res) ~= 'table' then
       return false, 'opts: the function must return a table or nil'
     end
+    opts = res
+  elseif opts == false then
+    opts = nil
+  elseif opts ~= nil and type(opts) ~= 'table' then
+    return false, ('opts: must be a table, a function or false, got %s'):format(type(opts))
   end
   -- What the plugin was given, for the UI's spec view.
   p.opts_used = opts
   if type(d.config) == 'function' then
     return M.hook(p, 'config', opts or {})
   end
-  if d.config == true or opts ~= nil then
+  if d.config == true or (opts ~= nil and d.config ~= false) then
     local ok, err = call(p, 'config', function()
       local main = main_module(p)
       log.debug('loader', '%s: config: require(%q).setup(opts)', p.name, main)
@@ -140,7 +165,7 @@ local function configure(p)
     end)
     return ok, not ok and ('config: ' .. tostring(err)) or nil
   end
-  log.debug('loader', '%s: no opts and no config', p.name)
+  log.debug('loader', '%s: no setup() to call', p.name)
   return true
 end
 
