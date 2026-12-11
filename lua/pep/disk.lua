@@ -566,6 +566,13 @@ function M.add(plugins, confirm, release)
     if p.activity == 'installing' then
       state.activity(p, nil)
     end
+    -- vim.pack deletes what it fails to install, a clone of pep's included: a path set
+    -- before the call may be gone. Looked at only after an error, so a normal start pays
+    -- nothing.
+    if err and p.path and not p.dir and not uv.fs_stat(p.path) then
+      log.debug('disk', '%s: gone from disk after vim.pack failed', p.name)
+      p.path, p.rev = nil, nil
+    end
     -- vim.pack skips the load callback for a plugin it already added this session.
     if not p.path and not p.dir then
       local path = vim.fs.joinpath(M.dir, p.name)
