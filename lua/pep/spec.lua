@@ -587,7 +587,13 @@ function M.register(entries)
   for _, e in ipairs(entries) do
     make(e, nil, batch)
   end
-  log.debug('spec', 'register: %d entries', #entries)
+  if log.debug_on then
+    -- A plugin some spec names only as a dependency is registered like any other.
+    local deps = #vim.tbl_filter(function(p)
+      return p.dep_only == true
+    end, batch.touched)
+    log.debug('spec', 'register: %d specs, %d dependencies: %d plugins', #entries, deps, #batch.touched)
+  end
   for _, p in ipairs(batch.touched) do
     -- Now every spec is in: an earlier one's load may not hold any more.
     local notes = {}
@@ -703,6 +709,58 @@ local function flatten(roots, origin)
   return out
 end
 
+--- Log how many specs and dependencies each file gave, then all of them. Every plugin
+--- counts once, so the files add up to the total: a dependency that has a spec of its own
+--- is not counted as one, and one that several files name counts for the first of them.
+---@param entries pep.Entry[]
+---@param sources { file: string, inline?: boolean }[] what was read, in order
+local function log_counts(entries, sources)
+  local own, specs, deps = {}, {}, {} ---@type table<string, true>, table<string, integer>, table<string, integer>
+  local plugins, all_deps = 0, 0
+  local read = {} ---@type { spec: vim.pack.Spec, file: string }[]
+  for _, e in ipairs(entries) do
+    local file = e.origin and e.origin.file or '?'
+    specs[file] = (specs[file] or 0) + 1
+    local s = M.normalize(e.spec)
+    if s then
+      read[#read + 1] = { spec = s, file = file }
+      local name = M.name(s)
+      if not own[name] then
+        own[name], plugins = true, plugins + 1
+      end
+    end
+  end
+  local seen = {} ---@type table<string, true>
+  ---@param spec vim.pack.Spec
+  ---@param file string
+  local function walk(spec, file)
+    for _, d in ipairs(spec.data.deps or {}) do
+      local s = not is_ref(d) and M.normalize(d)
+      if s then
+        local name = M.name(s)
+        if not own[name] and not seen[name] then
+          seen[name] = true
+          deps[file], all_deps = (deps[file] or 0) + 1, all_deps + 1
+        end
+        walk(s, file)
+      end
+    end
+  end
+  for _, x in ipairs(read) do
+    walk(x.spec, x.file)
+  end
+  local logged = {}
+  for _, src in ipairs(sources) do
+    -- Several inline roots come from one file: one line for them.
+    if not logged[src.file] then
+      logged[src.file] = true
+      local what = src.inline and 'inline specs from ' or ''
+      log.debug('spec', '%s%s: %d specs, %d dependencies', what, src.file, specs[src.file] or 0, deps[src.file] or 0)
+    end
+  end
+  log.debug('spec', 'collect: %d specs, %d dependencies: %d plugins', #entries, all_deps, plugins + all_deps)
+end
+
 --- Read every spec under `roots`. A table root is a spec or a list of them, taken as-is.
 --- One root can be given bare: `specs = 'plugins'`; `import` names roots too. Files are
 --- read in the task, so only roots that name files ever yield.
@@ -711,12 +769,12 @@ end
 ---@param origin pep.Origin where inline tables come from
 ---@return pep.Entry[]
 function M.collect(roots, origin)
-  local out = {}
+  local out, sources = {}, {}
   roots = flatten(roots, origin)
   log.debug('spec', 'collect: %d roots', #roots)
   for _, root in ipairs(roots) do
     if type(root) == 'table' then
-      log.debug('spec', 'inline specs from %s', origin and origin.file or '?')
+      sources[#sources + 1] = { file = origin and origin.file or '?', inline = true }
       push(out, root, origin)
     else
       local list = files(root)
@@ -734,12 +792,13 @@ function M.collect(roots, origin)
         if chunk then
           ok, res = pcall(chunk)
         end
-        local before = #out
         if ok then
           ok, res = pcall(push, out, res, { file = file }, root)
         end
-        log.debug('spec', '%s: %s', file, ok and (#out - before .. ' specs') or ('broken: ' .. tostring(res)))
-        if not ok then
+        if ok then
+          sources[#sources + 1] = { file = file }
+        else
+          log.debug('spec', '%s: broken: %s', file, tostring(res))
           M.broken[#M.broken + 1] = file
           events.report(tostring(res), vim.log.levels.ERROR)
         end
@@ -749,7 +808,9 @@ function M.collect(roots, origin)
   if events.has('Collected') then
     out = events.emit('Collected', { entries = out, origin = origin }).entries
   end
-  log.debug('spec', 'collect: %d specs', #out)
+  if log.debug_on then
+    log_counts(out, sources)
+  end
   return out
 end
 
