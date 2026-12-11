@@ -123,8 +123,10 @@ function M.stats(opts)
       }
     end, state.list)
   end
-  -- No git, and never while vim.pack is writing: nil then, ask again later.
-  if opts.pack and async.pack_busy == 0 then
+  -- No git. nil while vim.pack is writing, and before pep's own first call to it: that
+  -- one reads the lockfile for the whole session, so a get() ahead of it, from a dashboard
+  -- on a first start, makes vim.pack clone over what pep installs and then delete it.
+  if opts.pack and disk.idle() then
     local ok, list = pcall(vim.pack.get, nil, { info = false })
     s.pack = ok and list or nil
   end
