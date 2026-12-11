@@ -42,7 +42,8 @@ local git_version
 ---@return vim.Version
 local function version_of_git()
   if not git_version then
-    local r = git.run({ 'version' }, uv.cwd())
+    -- Any folder will do: git version reads no repo.
+    local r = git.run({ 'version' }, uv.cwd() or '.')
     git_version = vim.version.parse(r.stdout or '') or vim.version.parse('0.0.0')
   end
   return git_version --[[@as vim.Version]]
@@ -244,12 +245,12 @@ function M.run(list)
       'pep clone ' .. name,
       ---@async
       function()
-        local ok, res = pcall(slots.with, slots, function()
-          return clone_one(c)
-        end)
+        slots:acquire()
+        local ok, out = pcall(clone_one, c)
+        slots:release()
         async.main()
         count(name)
-        return { ok = ok, res = res }
+        return { ok = ok, res = out }
       end
     )
     running[name] = t

@@ -98,6 +98,7 @@ H.after_startup(function()
 
   local run, tries = git.run, 0
   git.fetch_retry.delay = 1
+  ---@diagnostic disable-next-line: duplicate-set-field
   git.run = function()
     tries = tries + 1
     if tries < 3 then
@@ -118,6 +119,7 @@ H.after_startup(function()
   H.eq(tries, 3, 'three tries')
 
   tries = 0
+  ---@diagnostic disable-next-line: duplicate-set-field
   git.run = function()
     tries = tries + 1
     return { code = 128, signal = 0, stdout = '', stderr = "fatal: repository 'x' not found" }

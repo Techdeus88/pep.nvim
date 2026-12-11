@@ -25,6 +25,7 @@ end
 -- beta's clone hangs, killably, until :Pep cancel; vim.pack runs its own git.
 local hang = true
 local run = git.run
+---@async
 ---@diagnostic disable-next-line: duplicate-set-field
 git.run = function(args, cwd, opts)
   if hang and args[1] == 'clone' and args[#args]:find('beta%.nvim$') then
@@ -86,25 +87,31 @@ end
 
 --- What pep cloned, vim.pack takes as its own.
 local function tracked(names)
-  local ok, list = H.task(function()
-    return disk.get(nil, { info = false })
-  end)
+  local ok, list = H.task(
+    ---@async
+    function()
+      return disk.get(nil, { info = false })
+    end
+  )
   H.eq(ok, true, 'vim.pack.get')
   local have = {}
   for _, d in ipairs(list) do
     have[d.spec.name] = d.rev
   end
   for _, name in ipairs(names) do
-    H.eq(have[name] ~= nil and have[name] == disk.rev(H.plugin(name)), true, name .. ' is vim.pack\'s, at its commit')
+    H.eq(have[name] ~= nil and have[name] == disk.rev(H.plugin(name)), true, name .. " is vim.pack's, at its commit")
   end
 end
 
 --- pep.install() gets beta through vim.pack, now that it has read the lockfile.
 local function install_beta()
   hang = false
-  H.task(function()
-    require('pep.async').await(pep.install())
-  end)
+  H.task(
+    ---@async
+    function()
+      require('pep.async').await(pep.install())
+    end
+  )
   H.wait(function()
     return H.plugin('beta.nvim').state == 'pending'
   end, 'beta to install', 10000)

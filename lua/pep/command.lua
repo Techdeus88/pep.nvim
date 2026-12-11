@@ -250,7 +250,8 @@ function subs.del(args, bang)
         end
       end
       if #own > 0 then
-        events.report(('pep keeps %s itself: %s'):format(table.concat(own, ', '), require('pep.usercmd').text('update pep')), levels.WARN)
+        local how = require('pep.usercmd').text('update pep')
+        events.report(('pep keeps %s itself: %s'):format(table.concat(own, ', '), how), levels.WARN)
       end
       -- Only what vim.pack has: it raises on a name it does not know.
       local ok, list = disk.get(nil, { info = false })

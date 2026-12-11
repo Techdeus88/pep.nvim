@@ -38,11 +38,9 @@ local title = 'Checking for updates'
 ---@param names? string[]
 ---@return pep.Plugin[]
 function M.checkable(names)
-  local list = names
-      and vim.tbl_map(function(name)
-        return state.plugins[name]
-      end, names)
-    or state.list
+  local list = names and vim.tbl_map(function(name)
+    return state.plugins[name]
+  end, names) or state.list
   return vim.tbl_filter(function(p)
     return p.path ~= nil and not p.dir
   end, list)
@@ -59,9 +57,14 @@ local function check_one(p)
     state.activity(p, 'checking')
   end
   local read, said = progress.reader(p, 'fetch')
-  local ok, r = pcall(async.with_repos, { p.name }, function()
-    return git.fetch(p.path, read)
-  end)
+  local ok, r = pcall(
+    async.with_repos,
+    { p.name },
+    ---@async
+    function()
+      return git.fetch(p.path, read)
+    end
+  )
   if metered and p.activity == 'checking' then
     state.activity(p, nil)
   end
@@ -136,16 +139,16 @@ function M.run(names)
       'pep check ' .. p.name,
       ---@async
       function()
-        slots:with(
-          ---@async
-          function()
-            local update, err = check_one(p)
-            d.updates[p.name], d.failed[p.name] = update, err
-            if not err then
-              M.updates[p.name] = update
-            end
-          end
-        )
+        slots:acquire()
+        local ok, update, err = pcall(check_one, p)
+        slots:release()
+        if not ok then
+          error(update, 0)
+        end
+        d.updates[p.name], d.failed[p.name] = update, err
+        if not err then
+          M.updates[p.name] = update
+        end
         done = done + 1
         if events.has('Progress') then
           events.emit('Progress', { title = title, name = p.name, done = done, total = #plugins, status = 'running' })

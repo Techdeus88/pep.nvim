@@ -373,9 +373,9 @@ end
 ---@async
 ---@param specs table[] what the first call gets
 ---@param confirm? boolean|'no'
----@return table[] specs less those pep could not install, which vim.pack must not get
----@return table<string, string> why, by name, for those
----@return boolean|'no'|nil confirm what is left for vim.pack to ask
+---@return table[] specs # less those pep could not install, which vim.pack must not get
+---@return table<string, string> why # by name, for those
+---@return boolean|'no'|nil confirm # what is left for vim.pack to ask
 local function first_clones(specs, confirm)
   if confirm == 'no' or vim.v.vim_did_enter ~= 1 then
     return specs, {}, confirm
@@ -528,7 +528,7 @@ function M.add(plugins, confirm, release)
     err = not ok and err or nil
   end
 
-  local failed, rerun = {}, {}
+  local failed, rerun = {}, {} ---@type pep.Plugin[], pep.Plugin[]
   for _, p in ipairs(plugins) do
     if p.activity == 'installing' then
       state.activity(p, nil)
@@ -558,9 +558,12 @@ function M.add(plugins, confirm, release)
     if err then
       lines[#lines + 1] = tostring(err)
     end
-    local cancelled = vim.iter(failed):all(function(p)
-      return why[p.name] == 'cancelled'
-    end)
+    local cancelled = vim.iter(failed):all(
+      ---@param p pep.Plugin
+      function(p)
+        return why[p.name] == 'cancelled'
+      end
+    )
     events.report(table.concat(lines, '\n'), cancelled and vim.log.levels.WARN or vim.log.levels.ERROR)
   end
 
