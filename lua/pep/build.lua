@@ -7,6 +7,9 @@
 --   ':Cmd'        an Ex command the plugin defines, once it can load
 --   function(p)   Lua, in a task: it may await whatever it likes
 --   function(p, done)  the callback form, ended by done(ok?, msg?) or the timeout
+--
+-- Two run at once (M.at_once); the rest wait their turn. A shell build is a process group
+-- of its own, which quitting kills whole: the build reruns at the next start.
 
 local async = require('pep.async')
 local events = require('pep.events')
@@ -18,6 +21,29 @@ local M = {}
 
 --- How long a build in the callback form may take to call done(), in ms.
 M.timeout = 300000
+
+--- How many builds run at once. A compiler takes every core, so more of them together
+--- only slows each one down, and the editor and its language servers with them.
+M.at_once = 2
+
+---@type vim.async.Semaphore?
+local slots
+
+--- Run `fn` in one of the M.at_once build slots, once one is free.
+---@async
+---@generic R
+---@param fn async fun(...): R
+---@return R
+local function in_slot(fn, ...)
+  slots = slots or async.semaphore(M.at_once)
+  local args = vim.F.pack_len(...)
+  return slots:with(
+    ---@async
+    function()
+      return fn(vim.F.unpack_len(args))
+    end
+  )
+end
 
 -- Lines of build output kept on the plugin.
 local log_max = 100
@@ -94,7 +120,8 @@ local function reader(p, raw)
 end
 
 --- A shell command, from the plugin's folder: sh on Unix, so a build runs the same
---- whatever your 'shell' is; on Windows your 'shell', its flags split into words.
+--- whatever your 'shell' is; on Windows your 'shell', its flags split into words. It runs
+--- as a process group of its own, so quitting kills all it started: make, cargo, rustc.
 ---@async
 ---@param p pep.Plugin
 ---@param cmd string
@@ -105,7 +132,13 @@ local function shell_build(p, cmd)
       and vim.list_extend({ vim.o.shell }, vim.split(vim.o.shellcmdflag, ' ', { trimempty = true }))
     or { 'sh', '-c' }
   argv[#argv + 1] = cmd
-  local r = async.system(argv, { cwd = p.path, text = true, stdout = reader(p, out), stderr = reader(p, errs) })
+  local r = async.system(argv, {
+    cwd = p.path,
+    text = true,
+    group = true,
+    stdout = reader(p, out),
+    stderr = reader(p, errs),
+  })
   local stderr = vim.trim(table.concat(errs))
   local output = vim.trim(table.concat(out) .. table.concat(errs))
   if r.code == -1 and #out == 0 and #errs == 0 then
@@ -307,9 +340,14 @@ local function cmd_build(p, cmd)
       return 'the plugin did not load: ' .. p.state
     end
   end
-  async.main()
-  local ok, err = pcall(vim.cmd --[[@as function]], cmd)
-  return not ok and tostring(err) or nil
+  return in_slot(
+    ---@async
+    function()
+      async.main()
+      local ok, err = pcall(vim.cmd --[[@as function]], cmd)
+      return not ok and tostring(err) or nil
+    end
+  )
 end
 
 ---@param p pep.Plugin
@@ -317,6 +355,10 @@ end
 ---@param err? string
 ---@param output? string
 local function finish(p, start, err, output)
+  if vim.v.exiting ~= vim.NIL then
+    -- Quitting killed it: it keeps its marker, and says nothing.
+    return
+  end
   if p.activity == 'building' then
     state.activity(p, nil)
   end
@@ -353,11 +395,12 @@ local function run(p, opts)
     ---@async
     function()
       if type(b) == 'function' then
-        return function_build(p, b)
+        return in_slot(function_build, p, b)
       elseif b:sub(1, 1) == ':' then
+        -- Takes a slot only to run the command: before, it may wait for its plugin to load.
         return cmd_build(p, b:sub(2))
       end
-      return shell_build(p, b)
+      return in_slot(shell_build, p, b)
     end
   )
   async.main()
@@ -370,7 +413,7 @@ end
 
 --- Run a plugin's `build`, unless it is running already: `b` pressed again, or an add
 --- while it runs. It counts as building from now on, so a load waits for it, even while
---- the build itself still waits for the UI or for its plugin to be armed.
+--- the build itself still waits for the UI, for its plugin to be armed or for a slot.
 ---@param p pep.Plugin
 ---@param opts? { when_ui?: boolean } wait for the UI first
 ---@return vim.async.Task?

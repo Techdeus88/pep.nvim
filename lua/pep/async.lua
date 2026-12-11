@@ -290,23 +290,75 @@ function M.tick()
   async.await(1, vim.schedule)
 end
 
+-- The process groups system() runs that are still going, by their leader's pid.
+---@type table<integer, true>
+local groups = {}
+
+--- Kill a process group, its leader and all it started, with SIGKILL. On Windows,
+--- which has no such groups, taskkill ends the process tree.
+---@param pid integer
+local function kill_group(pid)
+  if vim.fn.has('win32') == 1 then
+    vim.fn.system({ 'taskkill', '/T', '/F', '/PID', tostring(pid) })
+  else
+    vim.uv.kill(-pid, 'sigkill')
+  end
+end
+
+-- Quitting kills every group still running: nothing would wait for what they make.
+vim.api.nvim_create_autocmd('VimLeavePre', {
+  group = vim.api.nvim_create_augroup('pep.system', {}),
+  callback = function()
+    for pid in pairs(groups) do
+      groups[pid] = nil
+      kill_group(pid)
+    end
+  end,
+})
+
+---@class pep.SystemOpts: vim.SystemOpts
+--- Run it as a process group of its own, which closing the task or quitting Neovim kills
+--- whole, with SIGKILL. For builds: make starts cargo, which starts rustc, and a signal
+--- to make alone leaves those running.
+---@field group? boolean
+
 --- Run a command and wait for it, back on the main loop. A command that cannot start
 --- (no such program, its cwd gone) ends with code -1 and the reason as stderr, rather
 --- than raising. Closing the task waiting here kills the command.
 ---@async
 ---@param cmd string[]
----@param opts? vim.SystemOpts
+---@param opts? pep.SystemOpts
 ---@return vim.SystemCompleted
 function M.system(cmd, opts)
+  opts = opts or {}
+  local group = opts.group
+  if group then
+    opts = vim.tbl_extend('force', opts, { detach = true })
+    opts.group = nil
+  end
   local r = async.await(function(done)
-    local ok, obj = pcall(vim.system, cmd, opts or {}, done)
+    ---@cast done fun(out: vim.SystemCompleted)
+    local pid ---@type integer?
+    local ok, obj = pcall(vim.system, cmd, opts, function(out)
+      if pid then
+        groups[pid] = nil
+      end
+      done(out)
+    end)
     if not ok then
       done({ code = -1, signal = 0, stdout = '', stderr = tostring(obj) })
       return
     end
+    if group then
+      pid = obj.pid
+      groups[pid] = true
+    end
     return {
       close = function(_, cb)
-        if not obj:is_closing() then
+        if pid and groups[pid] then
+          groups[pid] = nil
+          kill_group(pid)
+        elseif not obj:is_closing() then
           obj:kill('sigterm')
         end
         if cb then
@@ -623,6 +675,32 @@ function M.callback(fn)
       end
     end)
   end)
+end
+
+---@class pep.RetryOpts
+---@field again fun(...: any): boolean whether what `fn` returned is a failure worth another try
+---@field tries? integer at most, the first one included; default 3
+---@field delay? integer ms before the second try, doubled before each one after; default 1000
+
+--- Run `fn` again while it fails in a way that may pass: for work a flaky network can
+--- fail, such as a fetch. `opts.again` reads what `fn` returned and says whether to try
+--- again. An error `fn` raises is never retried, so closing the task stops it at once,
+--- in a try or in the wait between two.
+---@async
+---@param opts pep.RetryOpts
+---@param fn async fun(): ...
+---@return any ... what the last try returned
+function M.retry(opts, fn)
+  local tries, delay = opts.tries or 3, opts.delay or 1000
+  local r
+  for i = 1, tries do
+    r = vim.F.pack_len(fn())
+    if i == tries or not opts.again(vim.F.unpack_len(r)) then
+      break
+    end
+    async.sleep(delay * 2 ^ (i - 1))
+  end
+  return vim.F.unpack_len(r)
 end
 
 return M

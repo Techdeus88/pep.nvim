@@ -1,0 +1,173 @@
+-- An update check: fetch each plugin and say which have updates, moving none. Fetches run
+-- side by side, each holding its repo's lock, so an update of that repo waits for it, and
+-- each shows how far it is on its plugin's row. A fetch the network failed is tried again
+-- (git.fetch); closing the check's task stops every fetch still running.
+
+local async = require('pep.async')
+local events = require('pep.events')
+local git = require('pep.git')
+local ops = require('pep.ops')
+local progress = require('pep.progress')
+local state = require('pep.state')
+
+local M = {}
+
+---@class pep.Update
+---@field from string the checked-out commit
+---@field to string where an update would move it
+---@field commits integer how many commits that is ahead of `from`; 0 when it moves back
+
+--- What the last check found, by plugin name: the plugins with updates. A plugin it
+--- did not reach keeps what an earlier check said.
+---@type table<string, pep.Update>
+M.updates = {}
+
+-- An update or a delete settles what a check found about those plugins.
+events.on('Pack', function(d)
+  if d.kind == 'update' or d.kind == 'delete' then
+    M.updates[d.name] = nil
+  end
+end)
+
+--- At most this many fetches at once, as vim.pack runs its own.
+M.parallel = 2 * (vim.uv.available_parallelism() or 1)
+
+local title = 'Checking for updates'
+
+--- The plugins a check can fetch: on disk, and from git. A local `dir` is yours.
+---@param names? string[]
+---@return pep.Plugin[]
+function M.checkable(names)
+  local list = names
+      and vim.tbl_map(function(name)
+        return state.plugins[name]
+      end, names)
+    or state.list
+  return vim.tbl_filter(function(p)
+    return p.path ~= nil and not p.dir
+  end, list)
+end
+
+--- Fetch one plugin and read where an update would move it.
+---@async
+---@param p pep.Plugin
+---@return pep.Update? update nil: up to date
+---@return string? err why its fetch failed
+local function check_one(p)
+  local metered = p.activity == nil
+  if metered then
+    state.activity(p, 'checking')
+  end
+  local read, said = progress.reader(p, 'fetch')
+  local ok, r = pcall(async.with_repos, { p.name }, function()
+    return git.fetch(p.path, read)
+  end)
+  if metered and p.activity == 'checking' then
+    state.activity(p, nil)
+  end
+  if not ok then
+    error(r, 0)
+  end
+  ---@cast r vim.SystemCompleted
+  if r.code ~= 0 then
+    local err = vim.trim(said())
+    return nil, err ~= '' and err or ('git exited with ' .. r.code)
+  end
+  local look = git.look(p.path, p.version)
+  if not (look.rev and look.rev_to) or look.rev == look.rev_to then
+    return nil
+  end
+  local count = git.run({ 'rev-list', '--count', look.rev .. '..' .. look.rev_to }, p.path)
+  return { from = look.rev, to = look.rev_to, commits = tonumber(vim.trim(count.stdout or '')) or 0 }
+end
+
+---@class pep.CheckResult
+---@field names string[] what it checked
+---@field updates table<string, pep.Update> what has an update
+---@field failed table<string, string> what it could not fetch, with git's reason
+---@field ms number
+
+--- One line on what a check found.
+---@param d pep.CheckResult
+---@return string
+function M.summary(d)
+  local names = vim.tbl_keys(d.updates)
+  table.sort(names)
+  local parts = {}
+  if #names == 0 then
+    parts[1] = ('%s up to date'):format(ops.count(#d.names - vim.tbl_count(d.failed), 'plugin'))
+  else
+    local each = vim.tbl_map(function(name)
+      local n = d.updates[name].commits
+      return n > 0 and ('%s (%s)'):format(name, ops.count(n, 'commit')) or ('%s (moves back)'):format(name)
+    end, names)
+    parts[1] = ('%s: %s'):format(ops.count(#names, 'update'), table.concat(each, ', '))
+  end
+  local failed = vim.tbl_keys(d.failed)
+  if #failed > 0 then
+    parts[#parts + 1] = ('%s could not be fetched: %s'):format(ops.count(#failed, 'plugin'), ops.list(failed))
+  end
+  parts[#parts + 1] = ('in %.1fs'):format(d.ms / 1000)
+  return table.concat(parts, ' · ')
+end
+
+--- Check `names`, or every plugin, for updates. Framed by Checking and Checked, and
+--- reported in one line; each failed fetch is reported with git's reason.
+---@async
+---@param names? string[]
+---@return pep.CheckResult
+function M.run(names)
+  local plugins = M.checkable(names)
+  local start = vim.uv.hrtime()
+  local d = {
+    names = vim.tbl_map(function(p)
+      return p.name
+    end, plugins),
+    updates = {},
+    failed = {},
+    ms = 0,
+  }
+  events.emit('Checking', { names = d.names })
+  local slots = async.semaphore(M.parallel)
+  local done = 0
+  local tasks = {}
+  for _, p in ipairs(plugins) do
+    tasks[#tasks + 1] = async.child(
+      'pep check ' .. p.name,
+      ---@async
+      function()
+        slots:with(
+          ---@async
+          function()
+            local update, err = check_one(p)
+            d.updates[p.name], d.failed[p.name] = update, err
+            if not err then
+              M.updates[p.name] = update
+            end
+          end
+        )
+        done = done + 1
+        if events.has('Progress') then
+          events.emit('Progress', { title = title, name = p.name, done = done, total = #plugins, status = 'running' })
+        end
+      end
+    )
+  end
+  local next_task = async.iter(tasks)
+  while next_task() do
+  end
+  d.ms = (vim.uv.hrtime() - start) / 1e6
+  if events.has('Progress') then
+    events.emit('Progress', { title = title, done = done, total = #plugins, status = 'done' })
+  end
+  local updates = vim.tbl_keys(d.updates)
+  table.sort(updates)
+  events.emit('Checked', { names = d.names, failed = vim.tbl_keys(d.failed), ms = d.ms, updates = updates })
+  for name, err in vim.spairs(d.failed) do
+    events.report(('could not fetch `%s`: %s'):format(name, err), vim.log.levels.WARN, name)
+  end
+  events.report(M.summary(d))
+  return d
+end
+
+return M

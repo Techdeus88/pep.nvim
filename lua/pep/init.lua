@@ -293,7 +293,8 @@ end
 ---@async
 ---@param install pep.Plugin[]
 ---@param confirm? boolean|'no'
-local function install_all(install, confirm)
+---@param release? boolean the batch that waited for the UI: it makes vim.pack's first call
+local function install_all(install, confirm, release)
   local t = hrtime()
   local missing = {}
   for _, p in ipairs(install) do
@@ -305,7 +306,7 @@ local function install_all(install, confirm)
     events.emit('Installing', { names = missing })
   end
   local failed = {}
-  for _, p in ipairs(disk.add(install, confirm)) do
+  for _, p in ipairs(disk.add(install, confirm, release)) do
     failed[#failed + 1] = p.name
     -- A plugin that was running when it was deleted stays as it was: nothing moves it to failed.
     if state.can(p, 'failed') then
@@ -535,6 +536,11 @@ local function activate(added, confirm, respecced)
     -- pep.later() functions wait with it; when only some plugins are missing, the rest started.
     handler.held = #now == 0
     deferred = { plugins = wait, confirm = confirm }
+    -- What is on disk starts now, without vim.pack: its first call waits for the batch,
+    -- so pep can clone that batch in tasks you can cancel.
+    if #now > 0 then
+      disk.hold()
+    end
     async.spawn(
       'pep first start',
       ---@async
@@ -544,7 +550,7 @@ local function activate(added, confirm, respecced)
         async.tick()
         local d = deferred --[[@as table]]
         deferred = nil
-        install_all(d.plugins, ask_install(d.plugins, d.confirm))
+        install_all(d.plugins, ask_install(d.plugins, d.confirm), true)
         handler.held = false
         start(d.plugins)
         if d.done then
@@ -679,6 +685,55 @@ end
 ---@return vim.async.Task
 function M.ready()
   return registering or async.spawn('pep ready', function() end)
+end
+
+--- Stop installs pep is cloning: those named, or all. Only the session's first install,
+--- once the editor is up, is pep's to stop; later ones are vim.pack's. A plugin stopped
+--- is not installed this session, and installs on the next start, or with :Pep sync.
+---@param names? string[]
+---@return string[] stopped
+function M.cancel(names)
+  return require('pep.clone').cancel(names)
+end
+
+--- Install what your specs list and the disk lacks. A plugin whose install failed gets
+--- another try, and then starts as it would have at startup: init, armed, loaded if it
+--- loads now. One deleted this session gets its files back, and stays as it was. Takes
+--- its turn with setup() and add(); the task it returns is also what ready() returns.
+---@return vim.async.Task
+function M.install()
+  if not M.opts then
+    events.report('install(): call setup() first', levels.ERROR)
+    return async.spawn('pep install', function() end)
+  end
+  register(
+    'install',
+    ---@async
+    function()
+      local failed, deleted = {}, {}
+      for _, p in ipairs(state.list) do
+        if p.state == 'failed' and p.failed_in == 'install' then
+          failed[#failed + 1] = p
+        elseif not p.path and not p.dir and p.state ~= 'disabled' and p.state ~= 'registered' then
+          deleted[#deleted + 1] = p
+        end
+      end
+      if #failed == 0 and #deleted == 0 then
+        events.report('nothing to install')
+        return {}
+      end
+      -- Its files only: the record is pending or loaded, and stays that way.
+      if #deleted > 0 then
+        install_all(deleted, false)
+      end
+      for _, p in ipairs(failed) do
+        p.err, p.failed_in = nil, nil
+        state.set(p, 'registered')
+      end
+      return failed
+    end
+  )
+  return registering --[[@as vim.async.Task]]
 end
 
 --- Load a plugin by name, now: its dependencies first, waiting for a build if one runs,

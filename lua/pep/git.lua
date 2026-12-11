@@ -9,7 +9,7 @@ local M = {}
 ---@async
 ---@param args string[]
 ---@param cwd string
----@param opts? { timeout?: integer, stderr?: fun(err?: string, data?: string) }
+---@param opts? { timeout?: integer, stderr?: fun(err?: string, data?: string), group?: boolean }
 ---@return vim.SystemCompleted
 function M.run(args, cwd, opts)
   local env = vim.fn.environ()
@@ -19,7 +19,55 @@ function M.run(args, cwd, opts)
   return async.system(cmd, opts)
 end
 
---- Fetch with vim.pack's arguments: tags too, and conflicting tags follow the remote.
+-- What git says when the network, not the repo, failed: worth trying again. A missing
+-- repo or a refused login is not, and fails at once.
+local transient = {
+  'could not resolve host',
+  'temporary failure in name resolution',
+  'network is unreachable',
+  'failed to connect',
+  'connection timed out',
+  'operation timed out',
+  'connection reset',
+  'connection refused',
+  'the remote end hung up unexpectedly',
+  'early eof',
+  'unexpected disconnect',
+  'rpc failed',
+  'gnutls',
+  'ssl_read',
+  'ssl_error',
+  'http/2 stream',
+  'requested url returned error: 5',
+  'internal server error',
+  'service unavailable',
+}
+
+--- Whether a git command failed in a way that may pass on another try: the network.
+---@param r vim.SystemCompleted
+---@return boolean
+function M.transient(r)
+  if r.code == 0 then
+    return false
+  end
+  -- vim.system's own timeout: SIGTERM, exit 124.
+  if r.code == 124 then
+    return true
+  end
+  local err = (r.stderr or ''):lower()
+  for _, s in ipairs(transient) do
+    if err:find(s, 1, true) then
+      return true
+    end
+  end
+  return false
+end
+
+--- Tries a fetch gets, and the wait before the second, for a failure that may pass.
+M.fetch_retry = { tries = 3, delay = 1000 }
+
+--- Fetch with vim.pack's arguments: tags too, and conflicting tags follow the remote. A
+--- fetch the network failed is tried again (M.fetch_retry); one the repo failed is not.
 ---@async
 ---@param cwd string
 ---@param stderr? fun(err?: string, data?: string) gets git's progress
@@ -27,7 +75,13 @@ end
 function M.fetch(cwd, stderr)
   local quiet = stderr and '--progress' or '--quiet'
   local args = { 'fetch', quiet, '--tags', '--force', '--recurse-submodules=yes', 'origin' }
-  return M.run(args, cwd, { timeout = 45000, stderr = stderr })
+  return async.retry(
+    { tries = M.fetch_retry.tries, delay = M.fetch_retry.delay, again = M.transient },
+    ---@async
+    function()
+      return M.run(args, cwd, { timeout = 45000, stderr = stderr })
+    end
+  )
 end
 
 ---@async
