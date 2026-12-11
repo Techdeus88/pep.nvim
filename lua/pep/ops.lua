@@ -3,6 +3,7 @@
 -- PackOp, Installed, Updated or Deleted can build the same line from the payload.
 --
 --   add     installed 3 plugins: a, b, c · 1 plugin failed: d · in 2.1s
+--           installed 3 plugins · in 2.1s, when each was reported as it installed
 --   update  updated 2 plugins: a, b · in 0.8s · restart to use the new code of what was loaded
 --   del     deleted 1 plugin: a · in 0.1s
 --   get     12 plugins on disk · 10 added this session · 2 orphans: x, y · in 0.0s
@@ -52,6 +53,7 @@ changes.delete = changes.del
 ---@field updated? string[] update: what moved
 ---@field deleted? string[] del: what is gone
 ---@field failed? string[] what it could not do
+---@field each? boolean what it reached was reported one by one: say only how many
 ---@field ms number how long it took
 ---@field restart? boolean update: something loaded changed under you
 ---@field total? integer get: how many vim.pack has
@@ -92,7 +94,8 @@ function M.summary(op, d)
   else
     local c = assert(changes[op], 'no summary for ' .. tostring(op))
     local done = reached(op, d)
-    parts[1] = #done == 0 and c.none or ('%s %s'):format(c.verb, counted(#done, 'plugin', done))
+    local what = d.each and M.count(#done, 'plugin') or counted(#done, 'plugin', done)
+    parts[1] = #done == 0 and c.none or ('%s %s'):format(c.verb, what)
     local failed = d.failed or {}
     if #failed > 0 then
       parts[#parts + 1] = ('%s failed: %s'):format(M.count(#failed, 'plugin'), M.list(failed))

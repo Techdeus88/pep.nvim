@@ -1,5 +1,7 @@
--- pep's log file: every report, with the time. Lines collect while a writer task appends
--- them, so a burst of reports opens the file once, off the main loop's back.
+-- pep's log: every report, with the time. Each session that logs anything has a file of
+-- its own in the log folder's pep/, named by when it started: pep11-12-26-13:08.log.
+-- Lines collect while a writer task appends them, so a burst of reports opens the file
+-- once, off the main loop's back.
 --
 -- With debug on, every step pep takes goes there too, from setup() until the last plugin
 -- loads: debug lines carry the time to the millisecond, the ms since pep loaded, and the
@@ -12,7 +14,36 @@ local uv = vim.uv
 
 local M = {}
 
-M.path = vim.fs.joinpath(vim.fn.stdpath('log') --[[@as string]], 'pep.log')
+M.dir = vim.fs.joinpath(vim.fn.stdpath('log') --[[@as string]], 'pep')
+
+-- pep<dd-mm-yy-hh:mm>, from when pep loaded. Windows allows no `:` in a file name.
+local stem = vim.fs.joinpath(M.dir, 'pep' .. os.date(vim.fn.has('win32') == 1 and '%d-%m-%y-%H-%M' or '%d-%m-%y-%H:%M'))
+
+--- This session's file. It is there once something is logged.
+M.path = stem .. '.log'
+
+local claimed = false
+
+--- Make this session's file, before its first line. Another session that started in the
+--- same minute may have the name: then this one is `-2`, `-3` and so on.
+local function claim()
+  if claimed then
+    return
+  end
+  claimed = true
+  vim.fn.mkdir(M.dir, 'p')
+  for n = 1, 99 do
+    local path = n == 1 and M.path or ('%s-%d.log'):format(stem, n)
+    local fd, _, code = uv.fs_open(path, 'wx', 420)
+    if fd then
+      uv.fs_close(fd)
+      M.path = path
+      return
+    elseif code ~= 'EEXIST' then
+      return
+    end
+  end
+end
 
 --- Whether debug lines are written.
 ---@type boolean
@@ -43,6 +74,7 @@ local function start_writer()
   if starting or (writer and not writer:completed()) or #pending == 0 then
     return
   end
+  claim()
   starting = true
   local ok, t = pcall(async.spawn, 'pep log', flush)
   starting = false
@@ -70,6 +102,7 @@ vim.api.nvim_create_autocmd('VimLeave', {
     if #pending == 0 then
       return
     end
+    claim()
     local f = io.open(M.path, 'a')
     if f then
       f:write(table.concat(pending, '\n'), '\n')

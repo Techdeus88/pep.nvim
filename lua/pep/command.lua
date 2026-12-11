@@ -12,7 +12,7 @@
 --   :Pep del name..       delete plugins from disk; ! without asking
 --   :Pep build name..     run builds again
 --   :Pep load name..      load plugins now
---   :Pep log              open pep's log
+--   :Pep log              open this session's log
 
 local async = require('pep.async')
 local events = require('pep.events')

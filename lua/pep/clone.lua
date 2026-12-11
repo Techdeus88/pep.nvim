@@ -223,10 +223,12 @@ end
 --- Clone a batch, several at once. What fails or is cancelled leaves nothing on disk.
 --- PackChangedPre comes for the whole batch first, and PackChanged for what installed
 --- once all have ended, as vim.pack fires them.
+--- With `each`, every plugin of yours is reported as it installs.
 ---@async
 ---@param list pep.Clone[]
+---@param each? boolean
 ---@return pep.CloneResult
-function M.run(list)
+function M.run(list, each)
   local res = { installed = {}, failed = {} } ---@type pep.CloneResult
   if #list == 0 then
     return res
@@ -256,10 +258,16 @@ function M.run(list)
       ---@async
       function()
         slots:acquire()
+        local t0 = uv.hrtime()
         local ok, out = pcall(clone_one, c)
+        local ms = (uv.hrtime() - t0) / 1e6
         slots:release()
         async.main()
         count(name)
+        -- What only the lockfile lists, or pep keeps itself, is not in the total either.
+        if each and ok and not stopped[name] and state.plugins[name] then
+          events.report(('installed %s · in %.1fs'):format(name, ms / 1000), nil, name)
+        end
         return { ok = ok, res = out }
       end
     )

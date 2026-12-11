@@ -33,7 +33,7 @@ local M = {}
 ---@field self? boolean|table keep pep itself updated through vim.pack; a table pins it; default true
 ---@field module? boolean require() of a plugin's module loads the plugin; default true
 ---@field disable_runtime? string[] list of runtime plugins to disable; default {}
----@field debug? boolean log every step pep takes to pep.log (:Pep log); default false
+---@field debug? boolean log every step pep takes to the session's log file (:Pep log); default false
 ---@field start_time? integer `vim.uv.hrtime()` your init.lua took on its first line, for `stats()`;
 ---default: when the OS started Neovim
 ---@field specs? string|(string|pep.Spec|pep.Spec[]|pep.Import)[]|pep.Import module paths, directories or
@@ -180,8 +180,9 @@ end
 
 --- Done: setup() has read the specs and loaded the `now` plugins. When a batch
 --- waits for the UI, that is once the batch has installed and started.
-local function done()
-  log.debug('setup', 'Done')
+---@param installed? integer how many plugins this start installed
+local function done(installed)
+  log.debug('setup', 'Done: %d plugins installed', installed or 0)
   events.emit('Done', {})
 end
 
@@ -411,7 +412,9 @@ end
 ---@async
 ---@param install pep.Plugin[]
 ---@param confirm? boolean|'no'
----@param release? boolean the batch that waited for the UI: it makes vim.pack's first call
+---@param release? boolean the batch that waited for the UI: it makes vim.pack's first call,
+--- and each plugin is reported as it installs
+---@return integer installed how many that were missing are on disk now
 local function install_all(install, confirm, release)
   local t = hrtime()
   local missing = {}
@@ -441,15 +444,19 @@ local function install_all(install, confirm, release)
       state.set(p, 'failed', 'install')
     end
   end
-  log.debug('install', 'batch done: %d failed [%s]', #failed, table.concat(failed, ', '))
+  local installed = #vim.tbl_filter(function(name)
+    return not vim.list_contains(failed, name)
+  end, missing)
+  log.debug('install', 'batch done: %d installed, %d failed [%s]', installed, #failed, table.concat(failed, ', '))
   if #missing > 0 then
     local d = { names = missing, failed = failed, ms = (hrtime() - t) / 1e6 }
     if events.has('Installed') then
       events.emit('Installed', d)
     end
-    events.report(require('pep.ops').summary('add', d))
+    events.report(require('pep.ops').summary('add', vim.tbl_extend('force', d, { each = release })))
   end
   phase('install', t)
+  return installed
 end
 
 --- Turn off plugins only ever named as dependencies once every plugin needing them is off.
@@ -634,7 +641,8 @@ end
 ---@param added pep.Plugin[]
 ---@param confirm? boolean
 ---@param respecced? pep.Plugin[]
----@return vim.async.Task now the session's start
+---@return vim.async.Task now the session's start; ends with how many plugins it installed
+---@return vim.async.Task? first the batch that waits for the UI, when one does; ends likewise
 local function activate(added, confirm, respecced)
   log.debug('activate', 'added %s; respecced %s', added, respecced or {})
   modules.set((M.opts or M.default_opts).module ~= false)
@@ -677,6 +685,7 @@ local function activate(added, confirm, respecced)
       return not vim.list_contains(wait, p)
     end, install)
   log.debug('activate', 'now %s; wait for the UI %s', now, wait)
+  local first
   if #wait > 0 then
     -- When the whole batch waits (a first start, a new machine), pep.now() and
     -- pep.later() functions wait with it; when only some plugins are missing, the rest started.
@@ -687,7 +696,7 @@ local function activate(added, confirm, respecced)
     if #now > 0 then
       disk.hold()
     end
-    async.spawn(
+    first = async.spawn(
       'pep first start',
       ---@async
       function()
@@ -698,13 +707,14 @@ local function activate(added, confirm, respecced)
         local d = deferred --[[@as table]]
         deferred = nil
         log.debug('first start', 'UI up: install %s', d.plugins)
-        install_all(d.plugins, ask_install(d.plugins, d.confirm), true)
+        local installed = install_all(d.plugins, ask_install(d.plugins, d.confirm), true)
         handler.held = false
         start(d.plugins)
-        log.debug('first start', 'done')
+        log.debug('first start', 'done: %d plugins installed', installed)
         if d.done then
-          done()
+          done(installed)
         end
+        return installed
       end
     )
   end
@@ -714,18 +724,20 @@ local function activate(added, confirm, respecced)
     ---@async
     function()
       keep.seed()
+      local installed = 0
       if #now > 0 then
-        install_all(now, ask_install(now, confirm))
+        installed = install_all(now, ask_install(now, confirm))
       elseif #install == 0 and next(keep.kept) and not disk.idle() then
         -- None of yours to add: pep and its extensions still go to vim.pack.
         log.debug('activate', 'nothing of yours to add: pep itself to vim.pack')
         disk.add({})
       end
       start(now, respecced)
-      log.debug('activate', 'started')
+      log.debug('activate', 'started: %d plugins installed', installed)
+      return installed
     end
   )
-  return task
+  return task, first
 end
 
 ---@type vim.async.Task? the last registration started: setup() or an add()
@@ -739,7 +751,7 @@ local in_turn = async.semaphore(1)
 --- loaded its `now` plugins, by the time it returns.
 ---@param name string
 ---@param read async fun(): pep.Plugin[], pep.Plugin[]? the added plugins, and the respecced
----@param after? fun(task: vim.async.Task) with the task activate() started
+---@param after? fun(task: vim.async.Task, first?: vim.async.Task) with the tasks activate() started
 local function register(name, read, after)
   -- Before the task: a require() meanwhile then says why it finds nothing.
   modules.set(M.opts.module ~= false)
@@ -758,9 +770,9 @@ local function register(name, read, after)
             local added, respecced = read()
             log.debug('register', '%s: %d added, %d respecced; checking the graph', name, #added, #(respecced or {}))
             require('pep.graph').check(events.report)
-            local task = activate(added, M.opts.confirm, respecced)
+            local task, first = activate(added, M.opts.confirm, respecced)
             if after then
-              after(task)
+              after(task, first)
             end
             -- Until the `now` plugins have started: what ready() and load() wait for.
             async.pawait(task)
@@ -821,13 +833,14 @@ function M.setup(opts)
       phase('specs', t)
       return added, respecced
     end,
-    function(task)
-      if deferred then
+    function(task, first)
+      if first and deferred then
         log.debug('setup', 'Done comes once the batch waiting for the UI has started')
         deferred.done = true
       else
-        task:on_complete(function()
-          done()
+        ---@param installed? integer
+        task:on_complete(function(_, installed)
+          done(installed)
         end)
       end
     end
