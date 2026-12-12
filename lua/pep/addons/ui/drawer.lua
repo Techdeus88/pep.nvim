@@ -2,10 +2,13 @@
 -- with the views and how long startup took, and one view at a time below it.
 --
 --   <Tab>, <S-Tab>   the next view, the one before     q   close
+--   <Enter>          open what is under the cursor, or close it: a plugin's details, the
+--                    plugins behind a trigger, a group of triggers
 --   In Plugins, on the plugins you selected, or else the one under the cursor:
 --   <Space>          select it, or deselect it; in visual mode, all of those
 --   a                select all, or none               <Esc>  select none
---   c  check for updates    l  load    u  update    d  delete, after a yes
+--   l  load    u  update    c  check for updates    d  delete, after a yes
+--   U  update every plugin    C  check every plugin
 --
 -- Its filetype is `pep`, for keys and options of your own.
 --
@@ -46,6 +49,7 @@ local heard = {
 
 local ns = api.nvim_create_namespace('pep.ui')
 local cursor_ns = api.nvim_create_namespace('pep.ui.cursor')
+local keys_ns = api.nvim_create_namespace('pep.ui.keys')
 
 ---@class pep.Drawer
 ---@field closed boolean
@@ -61,11 +65,17 @@ local cursor_ns = api.nvim_create_namespace('pep.ui.cursor')
 ---@return pep.Drawer
 function M.open(me, enter)
   require('pep.addons.ui.colors').set()
-  local views = { require('pep.addons.ui.plugins'), require('pep.addons.ui.logs') }
+  local views = {
+    require('pep.addons.ui.plugins'),
+    require('pep.addons.ui.triggers'),
+    require('pep.addons.ui.logs'),
+  }
   local tab = 1
   local selected = {} ---@type table<string, true> by name
-  local at = {} ---@type table<integer, pep.Plugin> line -> the plugin on it
-  local places = {} ---@type table<integer, integer[]> view -> where its cursor was
+  local at = {} ---@type table<integer, pep.Row> line -> the row on it
+  local opened = {} ---@type table<string, boolean> row -> whether <Enter> opened or closed it
+  local first = {} ---@type pep.Row for places: the first row there is
+  local places = {} ---@type table<integer, pep.Row> view -> the row its cursor goes to
   local closing = false
 
   local main = api.nvim_get_current_win()
@@ -110,14 +120,14 @@ function M.open(me, enter)
   local function chosen()
     local names = {}
     if next(selected) then
-      for _, p in vim.spairs(at) do
-        if selected[p.name] then
-          names[#names + 1] = p.name
+      for _, row in ipairs(at) do
+        if row.head and selected[row.plugin.name] then
+          names[#names + 1] = row.plugin.name
         end
       end
     else
-      local p = at[api.nvim_win_get_cursor(win)[1]]
-      names[1] = p and p.name
+      local row = at[api.nvim_win_get_cursor(win)[1]]
+      names[1] = row and row.plugin and row.plugin.name
     end
     return names
   end
@@ -125,13 +135,15 @@ function M.open(me, enter)
   ---@return { [1]: string, [2]: string }[]
   local function hints()
     if tab ~= 1 then
-      return { { 'tab', 'views' }, { 'q', 'close' } }
+      local rest = { { 'tab', 'views' }, { 'q', 'close' } }
+      return views[tab].tail and rest or vim.list_extend({ { '<enter>', 'open or close' } }, rest)
     end
     return {
-      { 'space', 'select' },
+      { '<space>', 'select' },
+      { '<enter>', 'details' },
       { 'l', 'load' },
-      { 'u', 'update' },
-      { 'c', 'check' },
+      { 'u/U', 'update' },
+      { 'c/C', 'check' },
       { 'd', 'delete' },
       { 'a', next(selected) and 'none' or 'all' },
       { 'tab', 'views' },
@@ -139,31 +151,43 @@ function M.open(me, enter)
     }
   end
 
-  --- The bar: the views, the keys as far as they fit, and how long startup took.
+  --- As many of the keys as fit, and whether that is all of them.
+  ---@param room integer
+  ---@return { [1]: string, [2]: string? }[] parts, boolean all
+  local function keys(room)
+    local parts = {}
+    for _, hint in ipairs(hints()) do
+      local w = api.nvim_strwidth(hint[1] .. hint[2]) + 3
+      if w > room then
+        return parts, false
+      end
+      room = room - w
+      parts[#parts + 1] = { ' ' .. hint[1], 'PepKey' }
+      parts[#parts + 1] = { ' ' .. hint[2] .. ' ', 'PepBar' }
+    end
+    return parts, true
+  end
+
+  --- The bar: the views, the keys, and how long startup took. In a window too narrow for
+  --- the keys they are left out, and go on a line of their own below it (draw_keys).
+  ---@return boolean fit whether the keys are on it
   local function draw_bar()
     local left = { { ' ✦ pep ', 'PepBrand' } }
     for i, view in ipairs(views) do
       local n = view.count()
       left[#left + 1] =
-        { ('  %s%s  '):format(view.name, n > 0 and ' ' .. n or ''), i == tab and 'PepTabActive' or 'PepTab' }
+        { (' %s%s '):format(view.name, n > 0 and ' ' .. n or ''), i == tab and 'PepTabActive' or 'PepTab' }
     end
     local picked = vim.tbl_count(selected)
-    if picked > 0 and tab == 1 then
-      left[#left + 1] = { ('  ✓ %d selected'):format(picked), 'PepKey' }
+    if tab == 1 then
+      -- Always this wide, so the keys stay where they are as you select.
+      left[#left + 1] = { cells.fit(picked > 0 and ('  ✓ %d selected'):format(picked) or '', 15), 'PepKey' }
     end
     local startup = require('pep').base_stats().startup_ms
     local right = { { ('  ↯ startup %s '):format(views[1].ms(startup)), 'PepStartup' } }
-    local room = api.nvim_win_get_width(win) - cells.width(left) - cells.width(right) - 2
-    local middle = {}
-    for _, hint in ipairs(hints()) do
-      local w = api.nvim_strwidth(hint[1] .. hint[2]) + 4
-      if w > room then
-        break
-      end
-      room = room - w
-      middle[#middle + 1] = { ' ' .. hint[1], 'PepKey' }
-      middle[#middle + 1] = { ' ' .. hint[2] .. '  ', 'PepBar' }
-    end
+    local room = api.nvim_win_get_width(win) - cells.width(left) - cells.width(right) - 1
+    local middle, fit = keys(room)
+    middle = fit and middle or {}
     local text = {}
     for _, parts in ipairs({ left, { { '%=' } }, middle, right }) do
       for _, part in ipairs(parts) do
@@ -171,13 +195,35 @@ function M.open(me, enter)
       end
     end
     vim.wo[win].winbar = table.concat(text)
+    return fit
+  end
+
+  local own_line = false -- whether the keys are on the buffer's first line
+
+  --- Keep the line with the keys at the top as you scroll: over the first line in view,
+  --- which the cursor never reaches, with 'scrolloff' at 1.
+  local function draw_keys()
+    api.nvim_buf_clear_namespace(buf, keys_ns, 0, -1)
+    local top = vim.fn.line('w0', win)
+    if not own_line or top == 1 then
+      return
+    end
+    local width = api.nvim_win_get_width(win)
+    local parts = keys(width)
+    parts[#parts + 1] = { (' '):rep(width - cells.width(parts)), 'PepBar' }
+    api.nvim_buf_set_extmark(buf, keys_ns, top - 1, 0, {
+      virt_text = parts,
+      virt_text_win_col = 0,
+      priority = 300,
+    })
   end
 
   --- Mark the row under the cursor.
   local function draw_cursor()
     api.nvim_buf_clear_namespace(buf, cursor_ns, 0, -1)
     local line = api.nvim_win_get_cursor(win)[1]
-    if tab == 1 and not at[line] then
+    local row = at[line]
+    if not (row and (row.id or views[tab].tail)) then
       return
     end
     api.nvim_buf_set_extmark(buf, cursor_ns, line - 1, 0, {
@@ -188,13 +234,49 @@ function M.open(me, enter)
     })
   end
 
-  local function draw()
+  local draw ---@type fun()
+
+  local called = {} ---@type table<string, pep.At|false> "name commit" -> what git calls that, false until it says
+
+  --- What a plugin's commit is called. Asked once for each commit; until then, nil.
+  ---@param p pep.Plugin
+  ---@return pep.At?
+  local function commit_names(p)
+    local rev = not p.dir and p.path and not p.deleted and require('pep.disk').rev(p)
+    if not rev then
+      return { tags = {} }
+    end
+    local key = p.name .. ' ' .. rev
+    if called[key] == nil then
+      called[key] = false
+      me.task(
+        'names of ' .. p.name,
+        ---@async
+        function()
+          local names = require('pep.git').at(p.path, p.version)
+          async.main()
+          called[key] = names
+          draw()
+        end
+      )
+    end
+    return called[key] or nil
+  end
+
+  function draw()
     if not alive() then
       return
     end
     local cursor = api.nvim_win_get_cursor(win)
     local was, last = at[cursor[1]], api.nvim_buf_line_count(buf)
-    local rows = views[tab].rows(api.nvim_win_get_width(win), selected)
+    local width = api.nvim_win_get_width(win)
+    local rows = views[tab].rows({ width = width, selected = selected, open = opened, at = commit_names })
+    own_line = not draw_bar()
+    if own_line then
+      local row = keys(width) ---@type pep.Row
+      row.hl = 'PepBarLine'
+      table.insert(rows, 1, row)
+    end
 
     local lines, marks = {}, {}
     at = {}
@@ -206,8 +288,11 @@ function M.open(me, enter)
         end
         text = text .. part[1]
       end
-      lines[i], at[i] = text, row.plugin
-      if row.plugin and selected[row.plugin.name] then
+      lines[i], at[i] = text, row
+      if row.hl then
+        marks[#marks + 1] = { i - 1, 0, { line_hl_group = row.hl, priority = 100 } }
+      end
+      if row.head and selected[row.plugin.name] then
         marks[#marks + 1] = { i - 1, 0, { line_hl_group = 'PepRowSelected', priority = 100 } }
       end
     end
@@ -219,20 +304,36 @@ function M.open(me, enter)
       api.nvim_buf_set_extmark(buf, ns, m[1], m[2], m[3])
     end
 
-    -- The cursor stays on its plugin; in the log, at the end when it was there.
+    -- The cursor stays on its row, or goes to the one that closed over it; in the log, at
+    -- the end when it was there.
     local line = math.min(cursor[1], #lines)
     if places[tab] then
-      line, places[tab] = math.min(places[tab][1], #lines), nil
-    elseif tab == 2 and cursor[1] == last then
+      was, places[tab] = places[tab], nil
+      line = views[tab].tail and #lines or line
+    elseif views[tab].tail and cursor[1] == last then
       line = #lines
-    elseif was and at[line] ~= was then
-      for i, p in pairs(at) do
-        line = p == was and i or line
+    end
+    local over ---@type integer?
+    for i, row in ipairs(was and was.id and at or {}) do
+      if row.id == was.id then
+        line, over = i, nil
+        break
+      end
+      over = row.id == was.fold and i or over
+    end
+    line = over or line
+    -- Not on the lines above the first row.
+    if was == first then
+      for i, row in ipairs(at) do
+        if row.id then
+          line = i
+          break
+        end
       end
     end
     api.nvim_win_set_cursor(win, { line, 0 })
     draw_cursor()
-    draw_bar()
+    draw_keys()
   end
 
   -- Spinners and percents move between events, so it also redraws while something is busy.
@@ -365,6 +466,11 @@ function M.open(me, enter)
       draw_cursor()
     end
   end)
+  on('WinScrolled', { pattern = tostring(win) }, function()
+    if alive() then
+      draw_keys()
+    end
+  end)
   on('ColorScheme', {}, function()
     require('pep.addons.ui.colors').set()
   end)
@@ -387,13 +493,10 @@ function M.open(me, enter)
 
   ---@param by integer
   local function go(by)
-    places[tab] = api.nvim_win_get_cursor(win)
+    places[tab] = at[api.nvim_win_get_cursor(win)[1]] or first
     tab = (tab - 1 + by) % #views + 1
     at = {}
-    if tab == 2 then
-      -- Always at the newest.
-      places[tab] = { math.huge, 0 }
-    end
+    places[tab] = places[tab] or first
     draw()
     spin()
   end
@@ -404,6 +507,27 @@ function M.open(me, enter)
     go(-1)
   end)
   map('q', 'close', self.close)
+
+  map('<CR>', 'open what is under the cursor, or close it', function()
+    local row = at[api.nvim_win_get_cursor(win)[1]]
+    if row and row.fold then
+      opened[row.fold] = not row.open
+      draw()
+      -- Scroll to what it opened, as far as the row itself stays in view.
+      local line = api.nvim_win_get_cursor(win)[1]
+      local last = line
+      while at[last + 1] and at[last + 1].fold == row.fold do
+        last = last + 1
+      end
+      if last > vim.fn.line('w$', win) then
+        local top = math.min(last - vim.fn.winheight(win) + 1, line - 1)
+        api.nvim_win_call(win, function()
+          vim.fn.winrestview({ topline = math.max(top, 1) })
+        end)
+        draw_keys()
+      end
+    end
+  end)
 
   --- Keys of the Plugins view do nothing in another.
   ---@param lhs string
@@ -420,11 +544,16 @@ function M.open(me, enter)
 
   map_rows('<Space>', 'select the plugin, or deselect it', function()
     local line = api.nvim_win_get_cursor(win)[1]
-    local p = at[line]
+    local p = at[line] and at[line].plugin
     if p then
       selected[p.name] = not selected[p.name] or nil
       -- On to the next, so you can go on pressing it.
-      api.nvim_win_set_cursor(win, { math.min(line + 1, api.nvim_buf_line_count(buf)), 0 })
+      for i = line + 1, #at do
+        if at[i].head then
+          api.nvim_win_set_cursor(win, { i, 0 })
+          break
+        end
+      end
       draw()
     end
   end)
@@ -432,9 +561,10 @@ function M.open(me, enter)
     local from, to = vim.fn.line('v'), vim.fn.line('.')
     local here, all = {}, true
     for line = math.min(from, to), math.max(from, to) do
-      if at[line] then
-        here[#here + 1] = at[line].name
-        all = all and selected[at[line].name] == true
+      local p = at[line] and at[line].plugin
+      if p then
+        here[#here + 1] = p.name
+        all = all and selected[p.name] == true
       end
     end
     for _, name in ipairs(here) do
@@ -447,8 +577,10 @@ function M.open(me, enter)
     if next(selected) then
       selected = {}
     else
-      for _, p in pairs(at) do
-        selected[p.name] = true
+      for _, row in ipairs(at) do
+        if row.head then
+          selected[row.plugin.name] = true
+        end
       end
     end
     draw()
@@ -470,11 +602,17 @@ function M.open(me, enter)
     end)
   end
 
+  -- With no names they are about every plugin.
+  for lhs, sub in pairs({ C = 'check', U = 'update' }) do
+    map_rows(lhs, sub .. ' every plugin', function()
+      require('pep.command').run({ sub }, false)
+    end)
+  end
+
   -- Last, so what your own `FileType pep` autocmd or ftplugin sets wins: keys and options.
   vim.bo[buf].filetype = 'pep'
 
-  -- On the first plugin, not on the line above them.
-  places[1] = { 2, 0 }
+  places[1] = first
   draw()
   spin()
   slide(2, full_height, slide_up, function()

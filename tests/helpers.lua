@@ -132,6 +132,19 @@ function H.press(keys)
   vim.wait(30)
 end
 
+--- The plugin a line of the drawer is the row of.
+---@param line string
+---@return string?
+function H.row_name(line)
+  local rest = line:gsub('✓', ' '):match('^   %s*(%S+ .*)$')
+  for _, word in ipairs({ 'cond off', 'not needed', '%a+' }) do
+    local name = rest and rest:match('^%S+ ' .. word .. ' ([%w_.-]+)')
+    if name then
+      return name
+    end
+  end
+end
+
 --- Write `lines` to `path`; relative paths are under the config dir.
 function H.write(path, lines)
   if not path:find('^/') and not path:find('^%a:[/\\]') then

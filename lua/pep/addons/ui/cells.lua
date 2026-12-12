@@ -4,7 +4,18 @@ local M = {}
 
 ---@class pep.Row one line of a view
 ---@field [integer] { [1]: string, [2]: string? } text and its highlight group
----@field plugin? pep.Plugin whose row it is
+---@field plugin? pep.Plugin whose row it is, or whose details it is one of
+---@field head? true the plugin's own row
+---@field id? string what it is, so the cursor stays on it as rows come and go
+---@field fold? string what <Enter> opens or closes here: the id of the row it hangs from
+---@field hl? string the highlight group of the whole line
+---@field open? boolean whether that is open now
+
+---@class pep.Ctx what a view draws from
+---@field width integer the window's
+---@field selected table<string, true> plugins, by name
+---@field open table<string, boolean> what <Enter> opened or closed, by id
+---@field at fun(p: pep.Plugin): pep.At? what its commit is called; nil while git is asked
 
 local width = vim.api.nvim_strwidth
 
@@ -23,11 +34,11 @@ function M.fit(text, cells, right)
   return right and pad .. text or text .. pad
 end
 
---- Parts in exactly `cells` together: the last that fits is cut, the rest left out.
+--- As many of the parts as fit in `cells`: the last that does is cut, the rest left out.
 ---@param parts { [1]: string, [2]: string? }[]
 ---@param cells integer
 ---@return { [1]: string, [2]: string? }[]
-function M.fit_all(parts, cells)
+function M.clip(parts, cells)
   local out, left = {}, cells
   for _, part in ipairs(parts) do
     if left <= 0 then
@@ -37,7 +48,6 @@ function M.fit_all(parts, cells)
     out[#out + 1] = w <= left and part or { M.fit(part[1], left), part[2] }
     left = left - math.min(w, left)
   end
-  out[#out + 1] = { (' '):rep(left) }
   return out
 end
 

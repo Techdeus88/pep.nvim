@@ -181,6 +181,28 @@ function M.look(path, version)
   return { refs = refs, rev = rev, rev_to = rev_to }
 end
 
+---@class pep.At
+---@field tags string[] the tags on the commit, newest version first
+---@field branch? string the branch `version` names, or the default one with no version
+
+--- The names of the commit a repo is at.
+---@async
+---@param path string
+---@param version? string|vim.VersionRange
+---@return pep.At
+function M.at(path, version)
+  local tags = M.run({ 'tag', '--points-at', 'HEAD', '--sort=-v:refname' }, path).stdout or ''
+  local branch
+  if version == nil then
+    local r = M.run({ 'symbolic-ref', '--short', '--quiet', 'refs/remotes/origin/HEAD' }, path)
+    branch = (r.stdout or ''):match('^origin/(%S+)')
+  elseif type(version) == 'string' then
+    local r = M.run({ 'show-ref', '--verify', '--quiet', 'refs/remotes/origin/' .. version }, path)
+    branch = r.code == 0 and version or nil
+  end
+  return { tags = vim.split(tags, '\n', { trimempty = true }), branch = branch }
+end
+
 --- Whether `ancestor` is in the history of HEAD.
 ---@async
 ---@param ancestor string

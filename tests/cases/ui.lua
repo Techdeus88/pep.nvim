@@ -33,7 +33,7 @@ end
 ---@return string? line, integer? number
 local function row(name)
   for i, line in ipairs(lines()) do
-    if i > 1 and line:find(' ' .. name .. ' ', 1, true) then
+    if H.row_name(line) == name then
       return line, i
     end
   end
@@ -64,10 +64,8 @@ H.after_startup(function()
   vim.cmd('Pep')
   H.eq(vim.bo.filetype, 'pep', 'the bare :Pep opens it')
   local names = {}
-  for i, line in ipairs(lines()) do
-    if i > 1 then
-      names[#names + 1] = line:match('^ +%S+ %a+ ?%a* +(%S+)')
-    end
+  for _, line in ipairs(lines()) do
+    names[#names + 1] = H.row_name(line)
   end
   H.eq(
     names,
@@ -78,11 +76,15 @@ H.after_startup(function()
   H.eq(bar():find('startup %d+%.%dms') ~= nil, true, 'and how long startup took')
   local sha = H.sh({ 'git', 'rev-parse', '--short=7', 'HEAD' }, dir)
   H.eq(
-    row('gamma'):find('○ waiting +gamma +' .. sha .. ' +❯ cmd GammaGo') ~= nil,
+    row('gamma') == '   ○ waiting gamma ' .. sha .. ' ❯ cmd GammaGo',
     true,
-    'status, name, commit, load'
+    'status, name, commit, load, one space between'
   )
-  H.eq(row('alpha.nvim'):find('● loaded .* » now +%d+%.%dms ') ~= nil, true, 'and how long one that loaded took')
+  H.eq(
+    row('alpha.nvim'):find('● loaded alpha%.nvim %x+ » now → %d+%.%dms ') ~= nil,
+    true,
+    'and how long one that loaded took'
+  )
   H.eq(row('cargo'):find('◌ cond off .*cond is false') ~= nil, true, 'cond = false')
   H.eq(row('argy'):find('⊘ disabled .*enabled = false') ~= nil, true, 'enabled = false')
   H.wait(function()
@@ -145,15 +147,23 @@ H.after_startup(function()
   H.press('d')
   becomes('opy', '× deleted')
 
-  -- Never every plugin for want of one under the cursor.
+  -- Never every plugin for want of one under the cursor, unless you ask for that.
   vim.api.nvim_win_set_cursor(0, { 1, 0 })
   checked = nil
   H.press('c')
+  H.press('u')
   vim.wait(100)
   H.eq(checked, nil, 'on no plugin, nothing')
+  H.press('C')
+  H.wait(function()
+    return checked ~= nil and #checked > 4
+  end, 'C to check them all')
+  H.commit(dir, 'two')
+  H.press('U')
+  becomes('gamma', ' ' .. H.sh({ 'git', 'rev-parse', '--short=7', 'HEAD' }, dir) .. ' ')
 
   -- The log.
-  H.press('<Tab>')
+  H.press('<S-Tab>')
   local text = table.concat(lines(), '\n')
   H.eq(text:find('loaded alpha.nvim by now') ~= nil, true, 'Logs: the steps')
   H.eq(text:find('updated 1 plugin: gamma') ~= nil, true, 'and the reports')
@@ -167,7 +177,7 @@ H.after_startup(function()
     return lines()[#lines()]:find('again$') ~= nil
   end, 'another')
   H.eq(vim.api.nvim_win_get_cursor(0)[1], 1, 'not followed from further up')
-  H.press('<S-Tab>')
+  H.press('<Tab>')
   H.eq(row('gamma') ~= nil, true, 'and back')
 
   -- Closing.

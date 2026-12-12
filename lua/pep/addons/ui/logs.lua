@@ -3,7 +3,8 @@
 
 local cells = require('pep.addons.ui.cells')
 
-local M = { name = 'Logs' }
+-- `tail`: it opens at its end, and stays there as it grows.
+local M = { name = 'Logs', tail = true }
 
 local levels = vim.log.levels
 local level_hl = { [levels.ERROR] = 'PepFailed', [levels.WARN] = 'PepUpdate', [levels.INFO] = 'PepLater' }

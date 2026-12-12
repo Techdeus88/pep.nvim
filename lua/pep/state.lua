@@ -18,6 +18,10 @@ M.startup_ms = nil
 ---@alias pep.When 'now'|'later'|'trigger'
 ---@alias pep.Activity 'installing'|'updating'|'deleting'|'building'|'checking'
 
+---@class pep.Step
+---@field ok boolean
+---@field ms number
+
 ---@class pep.Plugin
 ---@field name string
 ---@field src string
@@ -50,6 +54,9 @@ M.startup_ms = nil
 ---@field failed_in? 'install'|'load'
 ---@field order? integer load sequence number
 ---@field load_ms? number how long its own load took: packadd and config, not its dependencies
+---@field step? string the part of its load that runs now: init, packadd, opts, config or after
+---@field steps? table<string, pep.Step> how each part went, by name
+---@field built? pep.Step how its last build this session went
 ---@field opts_used? table the opts config or setup() received
 ---@field main_used? string the module whose setup() was called
 

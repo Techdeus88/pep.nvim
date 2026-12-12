@@ -1,5 +1,5 @@
 -- The ui add-on: a drawer at the bottom of the screen that shows, as it happens, what pep
--- does with your plugins. Two views: Plugins and Logs.
+-- does with your plugins. Three views: Plugins, Triggers and Logs.
 --   :Pep                       open it, or close it
 --   pep.open(), pep.close(), pep.toggle()
 --

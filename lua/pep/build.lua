@@ -382,6 +382,7 @@ local function finish(p, start, err, output)
     err and ('failed: ' .. err:match('^[^\n]*')) or 'done',
     (uv.hrtime() - start) / 1e6
   )
+  p.built = { ok = err == nil, ms = (uv.hrtime() - start) / 1e6 }
   if p.activity == 'building' then
     state.activity(p, nil)
   end

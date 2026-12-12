@@ -16,12 +16,15 @@ local M = {}
 -- Load sequence number, for the order plugins loaded in.
 local count = 0
 
---- Announce one part of a load, begun at hrtime `t`, for the Profile view.
+--- Record and announce one part of a load, begun at hrtime `t`.
 ---@param p pep.Plugin
 ---@param name 'init'|'packadd'|'opts'|'config'|'after'
 ---@param t integer hrtime
 ---@param ok boolean
 function M.step(p, name, t, ok)
+  p.step = nil
+  p.steps = p.steps or {}
+  p.steps[name] = { ok = ok, ms = (uv.hrtime() - t) / 1e6 }
   log.debug('loader', '%s: %s %s in %.1fms', p.name, name, ok and 'done' or 'failed', (uv.hrtime() - t) / 1e6)
   if events.has('Step') then
     events.emit('Step', { plugin = p, name = name, start = t, ms = (uv.hrtime() - t) / 1e6, ok = ok })
@@ -38,6 +41,7 @@ end
 ---@return boolean ok, any result or error
 local function call(p, name, fn, ...)
   local t = uv.hrtime()
+  p.step = name
   local args = vim.F.pack_len(...)
   local task = async.child(('%s %s'):format(p.name, name), function()
     local r = vim.F.pack_len(xpcall(fn, events.traceback, vim.F.unpack_len(args)))
@@ -404,6 +408,8 @@ local function run(p, reason)
     return false, why
   end
 
+  -- A failed load tried again starts over.
+  p.steps = { init = (p.steps or {}).init }
   state.set(p, 'loading', reason)
   for _, name in ipairs(p.deps) do
     local d = state.plugins[name]
@@ -436,6 +442,7 @@ local function run(p, reason)
   local catch_up = p.data.replay and p.when == 'later' and handler.catch_up()
 
   local t0 = uv.hrtime()
+  p.step = 'packadd'
   local ok, err = pcall(M.packadd, p)
   M.step(p, 'packadd', t0, ok)
   local t1 = uv.hrtime()

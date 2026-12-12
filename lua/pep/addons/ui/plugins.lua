@@ -1,19 +1,19 @@
 -- The Plugins view: a row for each plugin, in load order.
---   ● loaded    hlchunk.nvim   fe5b1c2    ↯ event BufReadPost BufNewFile    7.7ms ━━━━───
+--   ● loaded hlchunk.nvim fe5b1c2 ↯ event BufReadPost BufNewFile → 7.7ms ━━━━───
 -- its status, name, commit, what loads it (what did is underlined), and how long that took
 -- beside the slowest. While pep works on it the last two say how far that is.
+--
+-- Open, its details hang below it: what pep does with it step by step, and where it is from.
 
 local cells = require('pep.addons.ui.cells')
 local disk = require('pep.disk')
 local handler = require('pep.handler')
 
-local fit = cells.fit
-
 local M = { name = 'Plugins' }
 
 -- What loads a plugin, in the order that happens.
 ---@type { [1]: string, [2]: string, [3]: string }[] kind, icon, highlight
-local kinds = {
+M.kinds = {
   { 'now', '»', 'PepNow' },
   { 'later', '◷', 'PepLater' },
   { 'cmd', '❯', 'PepCmd' },
@@ -21,6 +21,7 @@ local kinds = {
   { 'event', '↯', 'PepEvent' },
   { 'ft', '◆', 'PepFt' },
 }
+local kinds = M.kinds
 local place = {} ---@type table<string, integer>
 for i, k in ipairs(kinds) do
   place[k[1]] = i
@@ -34,7 +35,7 @@ local other, alone, off = #kinds + 1, #kinds + 2, #kinds + 3
 --- Its triggers, read from its spec where pep has not: a plugin that is off.
 ---@param p pep.Plugin
 ---@return table<string, any[]>
-local function triggers(p)
+function M.triggers(p)
   if p.triggers or p.when ~= 'trigger' then
     return p.triggers or {}
   end
@@ -53,7 +54,7 @@ local function own_place(p)
     return place[p.when] or other
   end
   local first = alone
-  for kind in pairs(triggers(p)) do
+  for kind in pairs(M.triggers(p)) do
     first = math.min(first, place[kind] or other)
   end
   return first
@@ -101,7 +102,7 @@ end
 
 ---@param p pep.Plugin
 ---@return string icon, string word, string hl
-local function status(p)
+function M.status(p)
   if p.activity then
     return cells.spinner(), p.activity, 'PepBusy'
   elseif p.state == 'failed' then
@@ -197,7 +198,7 @@ local function loads(p, needed_by)
       end
     end
   else
-    local all = triggers(p)
+    local all = M.triggers(p)
     local shown = vim.list_slice(kinds)
     for kind in vim.spairs(all) do
       if not place[kind] then
@@ -207,7 +208,7 @@ local function loads(p, needed_by)
     for _, k in ipairs(shown) do
       local values = all[k[1]]
       if values then
-        parts[#parts + 1] = { (#parts > 0 and '  ' or '') .. k[2] .. ' ' .. k[1], k[3] }
+        parts[#parts + 1] = { (#parts > 0 and ' ' or '') .. k[2] .. ' ' .. k[1], k[3] }
         for _, v in ipairs(values) do
           v = type(v) == 'table' and v.lhs or tostring(v)
           -- A filetype waits as the event `FileType lua`.
@@ -220,15 +221,22 @@ local function loads(p, needed_by)
     end
   end
 
-  if #parts == 0 and not did then
-    local names = needed_by[p.name]
-    parts[1] = { '↳ ', 'PepDep' }
-    parts[2] = { names and ('with ' .. table.concat(names, ', ')) or 'when asked', 'PepText' }
+  local names = needed_by[p.name]
+  local by = did and did:match('^dep of (.+)$')
+  local gap = #parts > 0 and ' ' or ''
+  if by or (#parts == 0 and not did and names) then
+    -- Every plugin it is a dependency of, with the one that loaded it underlined.
+    parts[#parts + 1] = { gap .. '↳ dep:', 'PepDep' }
+    for i, name in ipairs(names or { by }) do
+      parts[#parts + 1] = { i > 1 and ', ' or ' ', 'PepText' }
+      parts[#parts + 1] = { name, name == by and 'PepFired' or 'PepText' }
+    end
+  elseif #parts == 0 and not did then
+    parts = { { '↳ ', 'PepDep' }, { 'when asked', 'PepText' } }
   elseif did and not fired then
-    -- Something else came first: a plugin that needs it, a require(), you.
-    local by = did == 'command' and ':Pep load' or did
-    parts[#parts + 1] = { (#parts > 0 and '  ' or '') .. '↳ ', 'PepDep' }
-    parts[#parts + 1] = { by, 'PepFired' }
+    -- Something else came first: a require(), you.
+    parts[#parts + 1] = { gap .. '↳ ', 'PepDep' }
+    parts[#parts + 1] = { did == 'command' and ':Pep load' or did, 'PepFired' }
   end
   return parts
 end
@@ -243,6 +251,153 @@ end
 ---@return string
 function M.ms(n)
   return n >= 1000 and ('%.2fs'):format(n / 1000) or ('%.1fms'):format(n)
+end
+
+-- Details -----------------------------------------------------------------------
+
+---@alias pep.ui.Task { name: string, how: 'default'|'working'|'done'|'failed', ms?: number }
+
+--- What pep does with a plugin from its spec to loaded, and how far that is.
+---@param p pep.Plugin
+---@return pep.ui.Task[]
+function M.tasks(p)
+  local steps = p.steps or {}
+  local loaded = p.state == 'loaded'
+
+  --- One part of its load. One with nothing to run is done when what comes after it is.
+  ---@param name string
+  ---@param over boolean
+  local function part(name, over)
+    local s = steps[name]
+    if p.step == name then
+      return 'working'
+    elseif s then
+      return s.ok and 'done' or 'failed', s.ms
+    end
+    return over and 'done' or 'default'
+  end
+
+  local list = {} ---@type pep.ui.Task[]
+  local function add(name, how, ms)
+    list[#list + 1] = { name = name, how = how, ms = ms }
+  end
+
+  -- It has a record, so its spec was read.
+  add('Register', 'done')
+  add('Normalize', 'done')
+
+  local on_disk = p.path ~= nil and not p.deleted
+  local installing = p.activity == 'installing' or p.activity == 'updating'
+  local not_installed = p.state == 'failed' and p.failed_in == 'install'
+  add('Install', installing and 'working' or not_installed and 'failed' or on_disk and 'done' or 'default')
+
+  if p.data.build then
+    local how = on_disk and not installing and 'done' or 'default'
+    if p.activity == 'building' then
+      how = 'working'
+    elseif p.built then
+      how = p.built.ok and 'done' or 'failed'
+    end
+    add('Build', how, p.activity ~= 'building' and p.built and p.built.ms or nil)
+  end
+
+  local armed = p.state == 'pending' or p.state == 'loading' or loaded or p.failed_in == 'load'
+  add('Init', part('init', armed))
+  add('packadd (rtp)', part('packadd', loaded))
+
+  -- What it loads with: its config, its opts, or nothing but what triggered it.
+  local with = p.data.config and 'config' or p.data.opts and 'opts' or nil
+  if not with then
+    local first ---@type string?
+    for kind in pairs(M.triggers(p)) do
+      first = (not first or (place[kind] or other) < (place[first] or other)) and kind or first
+    end
+    with = p.when ~= 'trigger' and p.when or first or 'dep'
+  end
+  local how, ms = part('config', loaded)
+  local opts, opts_ms = part('opts', loaded)
+  if opts == 'working' or opts == 'failed' then
+    how = opts
+  elseif p.state == 'failed' and p.failed_in == 'load' then
+    -- Failed with no part that did: a dependency, or opts that are no table.
+    local told = vim.iter(pairs(steps)):any(function(_, s) ---@param s pep.Step
+      return not s.ok
+    end)
+    how = not told and 'failed' or how
+  end
+  add(('Load (%s)'):format(with), how, (ms or opts_ms) and (ms or 0) + (opts_ms or 0) or nil)
+  add('After', part('after', loaded))
+  return list
+end
+
+local task_looks = {
+  default = { '○', 'PepOff', 'PepOff' },
+  done = { '●', 'PepLoaded', 'PepNameWaiting' },
+  failed = { '✗', 'PepFailed', 'PepFailed' },
+}
+
+---@param path string
+---@return string
+local function short(path)
+  return vim.fn.fnamemodify(path, ':~')
+end
+
+--- The rows below an open plugin.
+---@param p pep.Plugin
+---@param ctx pep.Ctx
+---@return pep.Row[]
+local function details(p, ctx)
+  local rows, indent = {}, 12
+
+  ---@param label string
+  ---@return pep.Row
+  local function line(label)
+    local row = { plugin = p, id = ('%s/%d'):format(p.name, #rows + 1), fold = p.name, open = true } ---@type pep.Row
+    row[1], row[2] = { '   │ ', 'PepTrack' }, { cells.fit(label, indent - 5 + 3), 'PepDim' }
+    rows[#rows + 1] = row
+    return row
+  end
+
+  -- Tasks, over as many lines as they need.
+  local row, used = line('tasks:'), indent + 3
+  for _, t in ipairs(M.tasks(p)) do
+    local look = task_looks[t.how] or { cells.spinner(), 'PepBusy', 'PepBusy' }
+    local parts = { { look[1] .. ' ', look[2] }, { t.name, look[3] } }
+    if t.ms and t.ms >= 0.05 then
+      parts[3] = { ' ' .. M.ms(t.ms), 'PepDim' }
+    end
+    local w = cells.width(parts) + 2
+    if used + w > ctx.width and used > indent + 3 then
+      row, used = line(''), indent + 3
+    end
+    used = used + w
+    vim.list_extend(row, parts)
+    row[#row + 1] = { '  ' }
+  end
+
+  ---@param label string
+  ---@param text? string
+  ---@param hl? string
+  local function field(label, text, hl)
+    local r = line(label .. ':')
+    local part = text and text ~= '' and { text, hl or 'PepText' } or { '—', 'PepOff' }
+    vim.list_extend(r, cells.clip({ part }, ctx.width - cells.width(r) - 1))
+  end
+  if p.state == 'failed' then
+    field('error', (p.err or 'it did not say why'):match('[^\n]*'), 'PepFailed')
+  end
+  field('load', p.order and '#' .. p.order or 'not loaded', p.order and 'PepName' or 'PepDim')
+  field('dir', p.path and not p.deleted and short(p.path) or nil)
+  field('url', p.dir and 'local' or p.src)
+  local o = p.origin
+  field('origin', o and short(o.file) .. (o.index and ('  (spec %d)'):format(o.index) or ''))
+  local version = p.version
+  field('version', version ~= nil and tostring(version) or nil)
+  local at = ctx.at(p)
+  field('tag', at and table.concat(at.tags, ', ') or '…', 'PepUpdate')
+  field('branch', at == nil and '…' or at and at.branch, 'PepLater')
+  field('commit', p.path and not p.deleted and disk.rev(p) or nil, 'PepCommit')
+  return rows
 end
 
 -- The view ----------------------------------------------------------------------
@@ -291,10 +446,10 @@ function M.count()
 end
 
 --- Every row.
----@param width integer the window's
----@param selected table<string, true>
+---@param ctx pep.Ctx
 ---@return pep.Row[]
-function M.rows(width, selected)
+function M.rows(ctx)
+  local width = ctx.width
   local pep = require('pep')
   local list = M.sorted(pep.plugins())
   local updates = pep.updates and pep.updates() or {}
@@ -304,63 +459,62 @@ function M.rows(width, selected)
     return rows
   end
 
-  local slowest, longest, needed_by = 0, 12, {}
+  local slowest, needed_by = 0, {}
   for _, p in ipairs(list) do
     slowest = math.max(slowest, p.load_ms or 0)
-    longest = math.max(longest, vim.api.nvim_strwidth(p.name))
     for _, name in ipairs(p.state ~= 'disabled' and p.deps or {}) do
       needed_by[name] = needed_by[name] or {}
       table.insert(needed_by[name], p.name)
     end
   end
 
-  -- What loads a plugin takes what the other columns leave. In a narrow window the bar
-  -- goes first, then the commit.
-  local middle, most = {}, 0
-  for i, p in ipairs(list) do
-    middle[i] = p.activity and doing(p, updates) or loads(p, needed_by)
-    most = math.max(most, cells.width(middle[i]))
-  end
-  local name_cells = math.min(longest, 28)
-  local commit_cells = width >= 72 and (next(updates) and 12 or 8) or 0
-  local bar_cells = width >= 92 and 16 or 0
-  -- On a wide screen the rows stop growing, so your eye can follow one across.
-  local left = math.min(width, math.max(140, most + 60))
-    - (3 + 13 + name_cells + 2 + commit_cells + 1 + 9 + 1 + bar_cells + 1)
-  local middle_cells = math.max(left, 0)
-
-  for i, p in ipairs(list) do
-    local icon, word, hl = status(p)
+  -- One after the other, a space between. What loads a plugin is cut where that would push
+  -- its time off the window; in a narrow one the bar goes first, then the commit.
+  local bar_cells = width >= 92 and 16 or width >= 72 and 8 or 0
+  for _, p in ipairs(list) do
+    local icon, word, hl = M.status(p)
+    local open = ctx.open[p.name] == true
+    ---@type pep.Row
     local row = {
       plugin = p,
+      head = true,
+      id = p.name,
+      fold = p.name,
+      open = open,
       { ' ' },
-      { selected[p.name] and '✓ ' or '  ', 'PepMark' },
-      { icon .. ' ', hl },
-      { fit(word, 11), hl },
+      { ctx.selected[p.name] and '✓ ' or '  ', 'PepMark' },
+      { icon .. ' ' .. word .. ' ', hl },
+      { p.name, name_hl(p) },
+      { ' ' },
     }
-    vim.list_extend(row, cells.fit_all({ { p.name, name_hl(p) } }, name_cells))
-    row[#row + 1] = { '  ' }
-    if commit_cells > 0 then
-      vim.list_extend(row, cells.fit_all(commit(p, updates), commit_cells))
+    if width >= 60 then
+      vim.list_extend(row, commit(p, updates))
+      row[#row + 1] = { ' ' }
     end
-    row[#row + 1] = { ' ' }
-    vim.list_extend(row, cells.fit_all(middle[i], middle_cells))
 
-    local text, share, color = '', nil, 'PepBusy'
+    local text, share, color ---@type string?, number?, string
     if p.activity then
-      text, share = p.percent and ('%d%%'):format(p.percent) or '', (p.percent or 0) / 100
+      text, share, color = p.percent and ('%d%%'):format(p.percent), (p.percent or 0) / 100, 'PepBusy'
     elseif p.state == 'loaded' and p.load_ms then
       text, color = M.ms(p.load_ms), speed(p.load_ms)
       share = slowest > 0 and p.load_ms / slowest or 0
-    elseif p.state == 'pending' or p.state == 'registered' then
-      share = 0
     end
-    row[#row + 1] = { fit(text, 9, true), color }
-    row[#row + 1] = { ' ' }
-    if bar_cells > 0 and share then
-      vim.list_extend(row, cells.bar(share, bar_cells, color))
+    local took = {}
+    if text then
+      took = { { ' → ', 'PepText' }, { text, color } }
+      if bar_cells > 0 then
+        took[#took + 1] = { ' ' }
+        vim.list_extend(took, cells.bar(share or 0, bar_cells, color))
+      end
     end
+
+    local why = p.activity and doing(p, updates) or loads(p, needed_by)
+    vim.list_extend(row, cells.clip(why, width - cells.width(row) - cells.width(took) - 1))
+    vim.list_extend(row, took)
     rows[#rows + 1] = row
+    if open then
+      vim.list_extend(rows, details(p, ctx))
+    end
   end
   return rows
 end

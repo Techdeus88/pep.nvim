@@ -35,11 +35,18 @@ local function list(v)
   return type(v) == 'table' and v or { v }
 end
 
+-- When each trigger first fired, as a `vim.uv.hrtime()` value, by the reason it gives its
+-- plugins: `event BufReadPost`, `cmd Telescope`, `keys <leader>ff`. One whose plugins all
+-- loaded some other way first is gone by then, and never gets here.
+---@type table<string, integer>
+M.fired = {}
+
 --- Load a plugin: its load task, the one under way or a new one.
 ---@param p pep.Plugin
 ---@param reason string
 ---@return vim.async.Task
 function M.fire(p, reason)
+  M.fired[reason] = M.fired[reason] or uv.hrtime()
   -- Required here, not at the top: loader.lua requires this file.
   return require('pep.loader').load(p, reason)
 end

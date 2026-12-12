@@ -91,6 +91,8 @@ function M.set()
   local panel = normal.bg and mix(fg, bg, 0.035) or nil
   set('PepNormal', { fg = fg, bg = panel, ctermfg = normal.ctermfg })
   set('PepBar', { fg = muted, bg = mix(fg, bg, 0.08), ctermfg = 8 })
+  -- Behind a line of keys: no fg, which would color them too.
+  set('PepBarLine', { bg = mix(fg, bg, 0.08) })
   set('PepBrand', { fg = bg, bg = green, bold = true, ctermfg = 0, ctermbg = cgreen or 2 })
   set('PepTab', { fg = muted, bg = mix(fg, bg, 0.08), ctermfg = 8 })
   set('PepTabActive', { fg = fg, bg = mix(green, bg, 0.22), bold = true, ctermfg = cgreen, cterm = { reverse = true } })
@@ -119,6 +121,10 @@ function M.set()
   set('PepOffName', { fg = dim, strikethrough = true, ctermfg = 8 })
   set('PepCond', { fg = mix(violet, bg, 0.6), ctermfg = cviolet })
   set('PepCondName', { fg = muted, italic = true, ctermfg = 8 })
+
+  -- The Triggers view: a group of them, and what still waits.
+  set('PepSection', { fg = orange, bold = true, ctermfg = corange })
+  set('PepReady', { fg = mix(green, bg, 0.65), ctermfg = cgreen })
 
   -- What loads a plugin, and the one that did.
   for name, c in pairs({
