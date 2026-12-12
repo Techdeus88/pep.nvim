@@ -242,7 +242,7 @@ function M.report(msg, level, plugin)
     vim.notify('pep: ' .. msg, level)
   end
   local names = { [0] = 'TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR' }
-  logs.log(('[%s]'):format(names[level] or level), plugin and ('`%s`'):format(plugin) or '', msg)
+  logs.log(names[level] or tostring(level), plugin or 'pep', msg)
 end
 
 return M

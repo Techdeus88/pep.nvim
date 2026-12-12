@@ -53,8 +53,8 @@ H.after_startup(function()
     if f then
       f:close()
     end
-    return text:find('[INFO] `alpha.nvim` installed alpha.nvim', 1, true) ~= nil
-      and text:find('[INFO]  installed 3 plugins', 1, true) ~= nil
+    return text:find(' INFO  [alpha.nvim] installed alpha.nvim', 1, true) ~= nil
+      and text:find(' INFO  [pep] installed 3 plugins', 1, true) ~= nil
       and text:find('[setup] Done: 3 plugins installed', 1, true) ~= nil
   end, 'all of it in pep.log')
 end)

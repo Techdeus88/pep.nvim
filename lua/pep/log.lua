@@ -1,12 +1,13 @@
--- pep's log: every report, with the time. Each session that logs anything has a file of
--- its own in the log folder's pep/, named by when it started: pep11-12-26-13:08.log.
--- Lines collect while a writer task appends them, so a burst of reports opens the file
--- once, off the main loop's back.
+-- pep's log: every report, on a line with the time to the millisecond, the ms since pep
+-- loaded, the level, and the plugin it is about, or `pep`. Each session that logs anything
+-- has a file of its own in the log folder's pep/, named by when it started:
+-- pep11-12-26-13:08.log. Lines collect while a writer task appends them, so a burst of
+-- reports opens the file once, off the main loop's back.
 --
 -- With debug on, every step pep takes goes there too, from setup() until the last plugin
--- loads: debug lines carry the time to the millisecond, the ms since pep loaded, and the
--- part of pep they come from. Turn it on with setup({ debug = true }), or, to see the
--- steps before setup() reads its options, with vim.g.pep_debug = true or $PEP_DEBUG=1.
+-- loads: debug lines name the part of pep they come from. Turn it on with
+-- setup({ debug = true }), or, to see the steps before setup() reads its options, with
+-- vim.g.pep_debug = true or $PEP_DEBUG=1.
 
 local async = require('pep.async')
 
@@ -49,7 +50,7 @@ end
 ---@type boolean
 M.debug_on = vim.g.pep_debug == true or (vim.env.PEP_DEBUG or '') ~= '' and vim.env.PEP_DEBUG ~= '0'
 
--- When pep loaded: debug lines say how long after it each step came.
+-- When pep loaded: each line says how long after that it came.
 local t0 = uv.hrtime()
 
 ---@type string[]
@@ -112,17 +113,24 @@ vim.api.nvim_create_autocmd('VimLeave', {
   end,
 })
 
---- Append a line made of the arguments, tables inspected.
----@return string line
-function M.log(...)
-  local parts = {}
-  for i = 1, select('#', ...) do
-    local v = select(i, ...)
-    parts[#parts + 1] = type(v) == 'string' and v or vim.inspect(v)
-  end
-  local line = os.date('%H:%M:%S ') .. table.concat(parts, ' ')
-  push(line)
-  return line
+--- Append a line: the time to the millisecond, the ms since pep loaded, the level, and
+--- what it is about. The same columns for every level, so a report lines up with the
+--- debug lines around it.
+---@param level string such as 'INFO'
+---@param scope string the part of pep, such as 'loader', or the plugin
+---@param msg string
+function M.log(level, scope, msg)
+  local s, us = uv.gettimeofday()
+  push(
+    ('%s.%03d +%9.1fms %-5s [%s] %s'):format(
+      os.date('%H:%M:%S', s),
+      math.floor((us or 0) / 1000),
+      (uv.hrtime() - t0) / 1e6,
+      level,
+      scope,
+      msg
+    )
+  )
 end
 
 ---@param v any
@@ -173,16 +181,7 @@ function M.debug(scope, fmt, ...)
   if not ok then
     msg = fmt .. ' ' .. table.concat(vim.tbl_map(tostring, args), ' ')
   end
-  local s, us = uv.gettimeofday()
-  push(
-    ('%s.%03d +%9.1fms DEBUG [%s] %s'):format(
-      os.date('%H:%M:%S', s),
-      math.floor((us or 0) / 1000),
-      (uv.hrtime() - t0) / 1e6,
-      scope,
-      msg
-    )
-  )
+  M.log('DEBUG', scope, msg)
 end
 
 return M

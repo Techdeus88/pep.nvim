@@ -58,4 +58,16 @@ H.after_startup(function()
   end
   local line = text:match('[^\n]*%[loader%] gamma: loaded[^\n]*')
   H.eq(line:match('^%d%d:%d%d:%d%d%.%d%d%d %+[ %d.]+ms DEBUG %[loader%]') ~= nil, true, 'time, ms since start, scope')
+
+  -- A report has the columns of the debug lines around it, whatever its level.
+  local events = require('pep.events')
+  events.report('for info')
+  events.report('for warn', vim.log.levels.WARN, 'beta.nvim')
+  events.report('for error', vim.log.levels.ERROR)
+  text = lines_with('[pep] for error')
+  for _, want in ipairs({ 'INFO  [pep] for info', 'WARN  [beta.nvim] for warn', 'ERROR [pep] for error' }) do
+    local found = text:match('([^\n]*)' .. vim.pesc(want) .. '\n') or ''
+    H.eq(found:match('^%d%d:%d%d:%d%d%.%d%d%d %+[ %d.]+ms $') ~= nil, true, 'time, ms since start: ' .. want)
+    H.eq(#found, (line:find('DEBUG', 1, true) or 0) - 1, 'level in the same column: ' .. want)
+  end
 end)

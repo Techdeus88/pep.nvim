@@ -29,7 +29,7 @@ local before = files()
 
 local log = require('pep.log')
 H.eq(files(), before, 'no file until something is logged')
-log.log('mine')
+log.log('INFO', 'pep', 'mine')
 require('pep').setup({ confirm = false, disable_runtime = {}, specs = {} })
 
 H.after_startup(function()
