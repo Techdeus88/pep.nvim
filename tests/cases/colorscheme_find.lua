@@ -40,6 +40,7 @@ H.after_startup(function()
       local list, plugins = state.list, state.plugins
       state.list, state.plugins = {}, {}
       for _, src in ipairs(srcs) do
+        ---@diagnostic disable-next-line: missing-fields
         state.add({ name = src:match('[^/]+$'), src = 'https://github.com/' .. src, deps = {} } --[[@as pep.Plugin]])
       end
       local group = fresh.group()

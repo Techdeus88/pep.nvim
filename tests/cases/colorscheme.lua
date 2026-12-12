@@ -4,7 +4,7 @@
 -- still installs.
 -- Phase 2, the next start: applied when setup() returns, whatever its spec says.
 -- Phase 3, a locked plugin is gone, so the whole batch waits for the UI; your colors do not.
--- Phase 4, it has a build to run on install: it waits for that, and still comes first.
+-- Phase 4, a first start where it has a build to run: it waits for that, the rest does not.
 local H = dofile(vim.env.PEP_ROOT .. '/tests/helpers.lua')
 local pep, events, disk = require('pep'), require('pep.events'), require('pep.disk')
 
@@ -60,7 +60,7 @@ pep.setup({
         cmd = 'Colory',
         deps = { H.src('modly') },
         build = H.phase == 4 and function()
-          vim.g.built = #loaded
+          vim.g.built = H.plugin('colory').state
         end or nil,
       },
     },
@@ -82,14 +82,16 @@ H.after_startup(function()
   if H.phase ~= 2 then
     vim.api.nvim_exec_autocmds('UIEnter', {})
     H.wait(function()
-      return H.plugin('beta.nvim').state == 'loaded' and H.plugin('alpha.nvim').state == 'loaded'
+      return #loaded == 4
     end, 'the batch', 10000)
   end
 
   H.eq(#set, 1, 'applied once')
   H.eq(set[1][1], 'colory')
-  H.eq(vim.g.alpha_saw, 'colory', 'a plugin that reads colors as it loads finds them')
-  H.eq(vim.list_slice(loaded, 1, 2), { 'modly', 'colory' }, 'loaded first')
+  if H.phase ~= 4 then
+    H.eq(vim.g.alpha_saw, 'colory', 'a plugin that reads colors as it loads finds them')
+    H.eq(vim.list_slice(loaded, 1, 2), { 'modly', 'colory' }, 'loaded first')
+  end
   H.eq(H.plugin('colory').rank, 2, 'and first in the order, after what it needs')
   if H.phase == 1 then
     local two = vim.list_slice(installed, 1, 2)
@@ -97,8 +99,8 @@ H.after_startup(function()
     H.eq(two, { 'colory', 'modly' }, 'installed first, both of them')
     H.eq({ set[1].installed < 4, set[1].batch_done }, { true, false }, 'applied while the others install')
   elseif H.phase == 4 then
-    H.eq(vim.g.built, 0, 'its build ran before anything loaded')
-    H.eq(set[1].batch_done, true, 'after the batch')
+    H.eq(vim.g.built, 'pending', 'its build ran before it loaded')
+    H.eq({ set[1].batch_done, vim.g.colors_name }, { true, 'colory' }, 'then it is applied')
   end
   H.eq(H.noted('colorscheme'), false, 'nothing to report')
 end)
