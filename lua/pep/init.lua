@@ -67,6 +67,7 @@ M.default_opts = {
     messages = true,
     stats = true,
     status = true,
+    ui = true,
     updates = true,
   },
   specs = {
@@ -880,6 +881,39 @@ function M.install()
       return failed
     end
   )
+  return registering --[[@as vim.async.Task]]
+end
+
+--- Turn a plugin that `cond` turned off back on, for this session: it starts as it would
+--- have at startup, with the dependencies only it needs. One with `enabled = false` stays
+--- off. Takes its turn with setup() and add(), and returns a task, as install() does.
+---@param name string
+---@return vim.async.Task
+function M.enable(name)
+  if not M.opts then
+    events.report('enable(): call setup() first', levels.ERROR)
+    return async.spawn('pep enable', function() end)
+  end
+  register('enable', function()
+    local p = state.plugins[name]
+    if not p then
+      events.report(('enable(): no plugin `%s`'):format(name), levels.WARN)
+      return {}
+    elseif p.state ~= 'disabled' then
+      return {}
+    elseif p.reason ~= 'cond' and p.reason ~= 'unneeded' then
+      events.report(('`%s` stays off: its spec says `enabled = false`'):format(name), levels.WARN, name)
+      return {}
+    end
+    if p.reason == 'unneeded' then
+      -- Asked for by name, so no longer only there for others.
+      p.dep_only = nil
+    end
+    log.debug('enable', '%s: on for this session, was off: %s', name, p.reason)
+    p.cond_override, p.reason = true, nil
+    state.set(p, 'registered')
+    return { p }
+  end)
   return registering --[[@as vim.async.Task]]
 end
 

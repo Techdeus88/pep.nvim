@@ -454,6 +454,7 @@ local function run(p, reason)
 
   count = count + 1
   p.order = count
+  p.load_ms = (t2 - t0) / 1e6
   handler.loaded(p)
   state.set(p, 'loaded', reason)
   -- Always emitted: it is also the `User pepLoad` autocmd.

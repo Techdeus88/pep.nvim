@@ -63,6 +63,7 @@ M.names = {
   Synced = true, -- {}                                  :Pep sync installed what was missing, and cleaned
   Report = true, -- { msg, level, plugin?, source?, shown? }    pep has something to tell the user; plugin: the name
   --                                                    it is about. A subscriber that shows it sets handled = true
+  Message = true, -- pep.Message                        the messages add-on kept a message
   Answer = true, -- { name, on }                        someone answers `name` from now on, or no longer
 }
 
@@ -166,7 +167,7 @@ function M.on(name, fn, opts)
 end
 
 -- Events too frequent for a debug line each.
-local quiet_events = { Progress = true, BuildOutput = true, Report = true }
+local quiet_events = { Progress = true, BuildOutput = true, Report = true, Message = true }
 
 ---@param list? pep.Sub[]
 ---@param name string

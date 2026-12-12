@@ -326,10 +326,22 @@ function subs.build(args)
 end
 
 function subs.load(args)
-  local loader = require('pep.loader')
-  for _, p in ipairs((plugins(args))) do
-    loader.load(p, 'command')
-  end
+  run(
+    'load',
+    ---@async
+    function()
+      local loader = require('pep.loader')
+      for _, p in ipairs((plugins(args))) do
+        if p.state == 'disabled' then
+          -- Off with `cond`: you ask for it by name, which outweighs that.
+          async.pawait(require('pep').enable(p.name))
+        end
+        if p.state ~= 'disabled' then
+          loader.load(p, 'command')
+        end
+      end
+    end
+  )
 end
 
 function subs.log()
