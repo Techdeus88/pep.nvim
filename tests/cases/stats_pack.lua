@@ -1,4 +1,4 @@
--- pep.stats({ pack = true }) on a first start, as a dashboard asks for it while the batch
+-- The stats add-on, and its pep.stats({ pack = true }) on a first start, as a dashboard asks for it while the batch
 -- still waits for the UI. vim.pack reads its lockfile once, at its first call: a call from
 -- stats() would be that one, and vim.pack would then clone over what pep installed, fail,
 -- and delete it.
@@ -17,6 +17,7 @@ end)
 
 pep.setup({
   confirm = false,
+  addons = { stats = true },
   specs = { { { H.src('early'), load = 'now' }, { H.src('beta.nvim') } } },
 })
 
@@ -38,4 +39,13 @@ H.after_startup(function()
     return d.spec.name
   end, pep.stats({ pack = true }).pack or {})
   H.eq(vim.list_contains(names, 'early') and vim.list_contains(names, 'beta.nvim'), true, 'then stats() lists them')
+
+  H.wait(function()
+    return #pep.stats().loads == 2
+  end, 'both loads')
+  local s = pep.stats({ plugins = true })
+  H.eq({ s.loads[1].name, s.loads[1].reason }, { 'early', 'now' }, 'what loaded first, and why')
+  local sum = s.loads[1].ms + s.loads[2].ms
+  H.eq(math.abs(s.load_ms - sum) < 1e-6 and sum > 0, true, 'how long they took, and in all')
+  H.eq({ #s.plugins, s.count, s.source }, { 2, 2, 'os' }, 'their records, and all of base_stats()')
 end)

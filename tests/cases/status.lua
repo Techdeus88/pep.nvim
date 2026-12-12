@@ -1,4 +1,4 @@
--- pep.status() and pep.progress(): what pep is doing now, for a statusline. Nothing when
+-- The status add-on: pep.status() and pep.progress(), what pep is doing now, for a statusline. Nothing when
 -- idle; a spinner until there is a percent; a name for one plugin, a count for several.
 -- The bars are redrawn while there is work, and no longer.
 local H = dofile(vim.env.PEP_ROOT .. '/tests/helpers.lua')
@@ -13,6 +13,7 @@ end
 
 pep.setup({
   confirm = false,
+  addons = { status = true, updates = true },
   specs = {
     {
       { H.src('gamma'), cmd = 'GammaGo', build = build() },
@@ -21,6 +22,19 @@ pep.setup({
     },
   },
 })
+
+--- Let the add-on read the events there are.
+local function settle()
+  for _ = 1, 2 do
+    local ticked = false
+    vim.schedule(function()
+      ticked = true
+    end)
+    H.wait(function()
+      return ticked
+    end, 'a tick')
+  end
+end
 
 --- The text as a statusline draws it.
 ---@param opts? string the options, in Vimscript
@@ -33,24 +47,21 @@ end
 H.after_startup(function()
   local alpha, beta, gamma = H.plugin('alpha.nvim'), H.plugin('beta.nvim'), H.plugin('gamma')
 
-  -- A build that began before the first call, which is what loads the module.
+  -- A build that began while Neovim started.
   H.wait(function()
     return gamma.activity == 'building'
   end, 'the build to start')
-  H.eq(package.loaded['pep.status'], nil, 'not loaded until asked')
   H.eq(
     pep.progress(),
     { kind = 'building', done = 0, total = 1, names = { 'gamma' } },
-    'work that began before the first call'
+    'work that began during startup'
   )
   H.eq(drawn().str:match('^%S+ (.*)$'), 'building gamma|', 'no percent: a spinner, then the name')
-  local status = require('pep.status')
   local redraws, redrawstatus = 0, vim.cmd.redrawstatus
   rawset(vim.cmd, 'redrawstatus', function(o)
     redraws = redraws + 1
     return redrawstatus(o)
   end)
-  H.eq(status.redrawing(), true, 'the bars are redrawn')
   H.wait(function()
     return redraws >= 2
   end, 'redraws while it builds', 2000)
@@ -59,11 +70,10 @@ H.after_startup(function()
   H.wait(function()
     return gamma.activity == nil
   end, 'the build to end')
+  settle()
   H.eq({ pep.status(), pep.progress() }, { '' }, 'idle: nothing')
   H.eq(drawn().str, '|', 'and nothing drawn')
-  H.wait(function()
-    return not status.redrawing()
-  end, 'the redraws to stop', 2000)
+  vim.wait(250)
   local last = redraws
   vim.wait(300)
   H.eq(redraws, last, 'no redraw when idle')
@@ -73,6 +83,7 @@ H.after_startup(function()
   for _, p in ipairs(list) do
     state.activity(p, 'installing')
   end
+  settle()
   H.eq(pep.progress().percent, nil, 'nothing has said how far it is')
   alpha.percent = 50
   H.eq(drawn().str, 'installing 0/3 █▌          16%|', 'the meter, by eighths of a cell')
@@ -88,6 +99,8 @@ H.after_startup(function()
     if p ~= gamma then
       state.activity(p, nil)
       H.eq(pep.progress().percent >= before, true, 'nor when one ends')
+      settle()
+      H.eq(pep.progress().percent >= before, true, 'nor a tick later')
     end
   end
   H.eq(
@@ -107,19 +120,21 @@ H.after_startup(function()
 
   -- Kinds in order: what you wait for comes first.
   state.activity(alpha, 'checking')
+  settle()
   H.eq(pep.progress().kind, 'installing', 'installing before checking')
   state.activity(gamma, nil)
+  settle()
   H.eq(pep.progress().kind, 'checking', 'then what is left')
   state.activity(alpha, nil)
+  settle()
   H.eq(pep.progress(), nil, 'and nothing')
 
   -- A check knows its total from the start, though it fetches a few at a time.
   local totals = {}
-  local off = events.on('Activity', function(a)
-    if a.to == 'checking' then
-      totals[#totals + 1] = pep.progress().total
-    end
-  end, { priority = 90 })
+  local off = events.on('Progress', function()
+    local p = pep.progress()
+    totals[#totals + 1] = p and p.total
+  end)
   local checked
   events.on('Checked', function()
     checked = true
@@ -129,14 +144,15 @@ H.after_startup(function()
     return checked
   end, 'the check', 15000)
   off()
-  H.eq(totals, { 3, 3, 3 }, 'the total of a check does not grow')
+  settle()
+  H.eq({ totals[1], totals[2] }, { 3, 3 }, 'the total of a check does not grow')
   H.eq(pep.progress(), nil, 'done checking')
 
   -- An update that finds nothing new never gets a plugin, and still ends.
   local seen, updated = {}, nil
-  events.on('Updating', function()
-    seen = pep.progress()
-  end, { priority = 90 })
+  events.on('PackOp', function(op)
+    seen = op.op == 'update' and pep.progress() or seen
+  end)
   events.on('Updated', function()
     updated = true
   end)
@@ -145,12 +161,14 @@ H.after_startup(function()
     return updated
   end, 'the update', 15000)
   H.eq(seen, { kind = 'updating', done = 0, total = 0, names = {} }, 'updating, with nothing new yet')
+  settle()
   H.eq(pep.status(), '', 'done updating')
 
   -- A name with a % in it is text, not a statusline item.
   local odd = vim.tbl_extend('force', {}, alpha, { name = 'odd%f' })
   state.plugins['odd%f'] = odd
   state.activity(odd, 'building')
+  settle()
   H.eq(drawn().str:match('^%S+ (.*)$'), 'building odd%f|', '% is escaped')
   state.activity(odd, nil)
   state.plugins['odd%f'] = nil

@@ -1,6 +1,6 @@
 -- :Pep del deletes plugins from disk after a yes, and says what it cannot find. :Pep sync
 -- installs what your specs list and the disk lacks (a plugin deleted this session, one
--- whose install failed, which then starts), cleans, and checks.
+-- whose install failed, which then starts), cleans, and checks with the updates add-on on.
 local H = dofile(vim.env.PEP_ROOT .. '/tests/helpers.lua')
 local pep = require('pep')
 local events = require('pep.events')
@@ -8,15 +8,13 @@ local events = require('pep.events')
 -- Not there at startup, so its install fails.
 local late = vim.fs.joinpath(H.home, 'repos', 'late')
 local asked
-events.on('Ask', function(d)
-  if d.verb == 'Delete' then
-    asked = d
-    d.handled = true
-    d.done(false)
-  end
+events.answer('Ask', function(d)
+  asked = d
+  return false
 end)
 pep.setup({
   confirm = false,
+  addons = { updates = true },
   specs = {
     {
       { H.src('alpha.nvim'), cmd = 'AlphaCmd' },

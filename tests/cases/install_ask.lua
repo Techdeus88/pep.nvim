@@ -1,14 +1,13 @@
--- With confirm on, a feature that answers Ask decides the install: a no reaches vim.pack's
+-- With confirm on, whoever answers Ask decides the install: a no reaches vim.pack's
 -- own prompt as a no, and nothing installs; a yes installs without vim.pack asking again.
 local H = dofile(vim.env.PEP_ROOT .. '/tests/helpers.lua')
 local pep = require('pep')
 local events = require('pep.events')
 
 local answer, asked = false, {}
-events.on('Ask', function(d)
+events.answer('Ask', function(d)
   asked[#asked + 1] = d.names
-  d.handled = true
-  d.done(answer)
+  return answer
 end)
 local prompts = 0
 ---@diagnostic disable-next-line: duplicate-set-field

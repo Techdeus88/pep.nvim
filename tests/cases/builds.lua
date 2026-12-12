@@ -43,7 +43,17 @@ pep.setup({
         end,
       },
       -- A callback build that never calls done().
-      { H.src('twomods'), cmd = 'TwoGo', build = function(_, _) end },
+      {
+        H.src('twomods'),
+        cmd = 'TwoGo',
+        build = function(_, _)
+          -- Nobody keeps done(): the wait for it must outlive a collection.
+          vim.defer_fn(function()
+            collectgarbage()
+            collectgarbage()
+          end, 100)
+        end,
+      },
       { H.src('broken.nvim'), cmd = 'BrokenGo', build = 'echo nope >&2; exit 3' },
     },
   },

@@ -18,10 +18,14 @@ H.notes = {}
 vim.notify = function(msg, level)
   H.notes[#H.notes + 1] = { msg = tostring(msg), level = level }
 end
---- Stop listening to Report, so reports fall back to vim.notify as without features.
+--- Stop listening to Report, so reports go where they would for a user.
 H.unreport = require('pep.events').on('Report', function(d)
   H.notes[#H.notes + 1] = { msg = d.msg, level = d.level }
+  d.handled = true
 end, { priority = 1 })
+
+-- The cases test pep alone; one about an add-on names it in `addons`.
+require('pep').default_opts.addons = false
 
 --- A fixture repo as a src.
 ---@param name string

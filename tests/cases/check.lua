@@ -1,4 +1,4 @@
--- :Pep check fetches every plugin and says which have updates, with how many commits,
+-- The updates add-on: :Pep check fetches every plugin and says which have updates, with how many commits,
 -- moving none. A fetch that fails says why. An update settles what the check found.
 local H = dofile(vim.env.PEP_ROOT .. '/tests/helpers.lua')
 local pep = require('pep')
@@ -15,6 +15,7 @@ events.on('Checked', function(d)
 end)
 pep.setup({
   confirm = false,
+  addons = { updates = true },
   specs = {
     {
       { src, name = 'gamma', cmd = 'GammaGo' },
@@ -43,9 +44,8 @@ H.after_startup(function()
   local names = vim.list_slice(checking.names)
   table.sort(names)
   H.eq(names, { 'alpha.nvim', 'beta.nvim', 'gamma' }, 'Checking names what it fetches')
-  local check = require('pep.check')
-  H.eq(check.updates.gamma and check.updates.gamma.commits, 2, 'gamma is two commits behind')
-  H.eq(check.updates['alpha.nvim'], nil, 'alpha is up to date')
+  H.eq(pep.updates().gamma and pep.updates().gamma.commits, 2, 'gamma is two commits behind')
+  H.eq(pep.updates()['alpha.nvim'], nil, 'alpha is up to date')
   H.eq({ checked.updates, checked.failed }, { { 'gamma' }, { 'beta.nvim' } }, 'Checked: what has updates, what failed')
   H.eq(
     H.noted('^1 update: gamma %(2 commits%) · 1 plugin could not be fetched: beta%.nvim · in'),
@@ -61,5 +61,14 @@ H.after_startup(function()
   H.wait(function()
     return H.noted('updated 1 plugin: gamma')
   end, 'the update')
-  H.eq(check.updates.gamma, nil, 'the update settles what the check found')
+  H.wait(function()
+    return pep.updates().gamma == nil
+  end, 'the update to settle what the check found')
+
+  -- As a function: a task, which closes like any other.
+  local task = pep.check({ 'gamma' })
+  H.wait(function()
+    return task:completed()
+  end, 'pep.check() to end')
+  H.eq(pep.updates().gamma, nil, 'gamma is up to date')
 end)
