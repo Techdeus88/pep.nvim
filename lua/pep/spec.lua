@@ -81,7 +81,7 @@ end
 local aliases = { dependencies = 'deps' }
 -- pep's order: commit beats tag beats version beats branch.
 local pins = { 'commit', 'tag', 'version', 'branch' }
-local loads = { now = true, later = true, now_if_args = true, later_with_args = true, trigger = true }
+local loads = { now = true, later = true, now_if_args = true, later_if_args = true, trigger = true }
 
 --- Make a custom field known, a trigger unless `opts.trigger` is false. handler.lua
 --- calls this for every handler it registers; an extension, for a field of its own.
@@ -323,6 +323,9 @@ local function resolve_load(data, dep_only, notes)
   local when = load
   if load == 'now_if_args' then
     when = vim.fn.argc(-1) > 0 and 'now' or 'later'
+  end
+  if load == 'later_if_args' then
+    when = vim.fn.argc(-1) > 0 and 'later' or 'now'
   end
   ---@cast when pep.When
   return load, when, very_lazy and when == 'trigger'
