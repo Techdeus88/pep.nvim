@@ -103,7 +103,7 @@ function M.base_stats()
   return {
     startup_ms = state.startup_ms or (vim.uv.hrtime() - start) / 1e6,
     source = source,
-    count = vim.tbl_count(state.list),
+    count = state.list ~= nil and vim.tbl_count(state.list) or 0,
   }
 end
 
