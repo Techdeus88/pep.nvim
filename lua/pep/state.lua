@@ -49,6 +49,7 @@ M.startup_ms = nil
 ---@field err? string
 ---@field failed_in? 'install'|'load'
 ---@field order? integer load sequence number
+---@field load_ms? number how long its own load took: packadd and config, not its dependencies
 ---@field opts_used? table the opts config or setup() received
 ---@field main_used? string the module whose setup() was called
 

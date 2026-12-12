@@ -232,6 +232,9 @@ return function(me, opts)
       if #log > opts.history then
         table.remove(log, 1)
       end
+      if events.has('Message') then
+        events.emit('Message', m)
+      end
     end
     return m, decide(m, opts)
   end

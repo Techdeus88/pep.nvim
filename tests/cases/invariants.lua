@@ -42,8 +42,20 @@ H.after_startup(function()
   H.eq(waits[1]:match('^[^:]+'), 'async.lua', 'inside block()')
 
   -- In pep, only addon.lua says where add-ons are; no add-on names another.
-  local homes = vim.tbl_map(function(hit)
-    return hit:match('^[^:]+')
-  end, find('pep%.addons', true))
+  local homes = vim.tbl_map(
+    function(hit)
+      return hit:match('^[^:]+')
+    end,
+    vim.tbl_filter(function(hit)
+      -- One in several files names its own.
+      return not vim.startswith(hit, 'addons/ui/')
+    end, find('pep%.addons', true))
+  )
   H.eq(homes, { 'addon.lua' }, 'nothing else names an add-on')
+  for _, hit in ipairs(find('pep%.addons%.%a', true)) do
+    H.eq(vim.startswith(hit, 'addons/ui/'), true, hit .. ' is in the add-on it names')
+  end
+  H.eq(#vim.tbl_filter(function(hit)
+    return vim.startswith(hit, 'addons/ui/')
+  end, find('pep%.addons', true)), #find('pep%.addons%.ui', true), 'and the ui names only itself')
 end)
