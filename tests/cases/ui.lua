@@ -179,8 +179,21 @@ H.after_startup(function()
   H.wait(function()
     return vim.tbl_isempty(addon.running.ui.tasks)
   end, 'its tasks to end')
-  H.eq(events.has('Activity'), false, 'nothing listens')
+  H.eq(events.has('State'), false, 'it no longer listens')
+
+  -- What you set for its filetype wins.
+  vim.api.nvim_create_autocmd('FileType', {
+    pattern = 'pep',
+    callback = function(ev)
+      vim.wo.number = true
+      vim.keymap.set('n', 'q', '<Nop>', { buffer = ev.buf, desc = 'mine' })
+    end,
+  })
+  local main = vim.api.nvim_get_current_win()
   pep.open()
+  H.eq({ vim.wo.number, vim.wo[main].number }, { true, false }, 'your options, in the drawer only')
+  H.eq(vim.fn.maparg('q', 'n', false, true).desc, 'mine', 'your keys')
   pep.addon('ui', false)
+  H.eq(events.has('Activity'), false, 'nothing listens')
   H.eq({ #vim.api.nvim_list_wins(), pep.open }, { before.wins }, 'off: gone at once')
 end)

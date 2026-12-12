@@ -7,6 +7,8 @@
 --   a                select all, or none               <Esc>  select none
 --   c  check for updates    l  load    u  update    d  delete, after a yes
 --
+-- Its filetype is `pep`, for keys and options of your own.
+--
 -- While it is open it listens to pep, and redraws when something happened: many events at
 -- once draw once. Closing it ends all of that.
 
@@ -55,8 +57,9 @@ local cursor_ns = api.nvim_create_namespace('pep.ui.cursor')
 
 --- Open it. Its tasks are the add-on's, so they end with that.
 ---@param me pep.Me
+---@param enter boolean go to it
 ---@return pep.Drawer
-function M.open(me)
+function M.open(me, enter)
   require('pep.addons.ui.colors').set()
   local views = { require('pep.addons.ui.plugins'), require('pep.addons.ui.logs') }
   local tab = 1
@@ -68,10 +71,9 @@ function M.open(me)
   local main = api.nvim_get_current_win()
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = 'wipe'
-  vim.bo[buf].filetype = 'pep'
   pcall(api.nvim_buf_set_name, buf, 'pep://drawer')
   -- win = -1 splits the whole screen. Two rows to begin with: the bar needs one.
-  local win = api.nvim_open_win(buf, true, { split = 'below', win = -1, height = 2 })
+  local win = api.nvim_open_win(buf, enter, { split = 'below', win = -1, height = 2 })
   for name, value in pairs({
     cursorline = false,
     fillchars = 'eob: ',
@@ -467,6 +469,9 @@ function M.open(me)
       end
     end)
   end
+
+  -- Last, so what your own `FileType pep` autocmd or ftplugin sets wins: keys and options.
+  vim.bo[buf].filetype = 'pep'
 
   -- On the first plugin, not on the line above them.
   places[1] = { 2, 0 }

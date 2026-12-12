@@ -31,6 +31,10 @@ M.parallel = 2 * (uv.available_parallelism() or 1)
 ---@field installed table<string, string> the commit checked out, by name
 ---@field failed table<string, string> why, by name: what git said, or 'cancelled'
 
+---@class pep.Lead
+---@field names table<string, true>
+---@field ready async fun() called once all of them are on disk, while the rest still clone
+
 ---@type table<string, vim.async.Task> clones running, by name
 local running = {}
 ---@type table<string, true> those :Pep cancel stopped
@@ -227,8 +231,9 @@ end
 ---@async
 ---@param list pep.Clone[]
 ---@param each? boolean
+---@param lead? pep.Lead those to clone first, and what to do once they are in
 ---@return pep.CloneResult
-function M.run(list, each)
+function M.run(list, each, lead)
   local res = { installed = {}, failed = {} } ---@type pep.CloneResult
   if #list == 0 then
     return res
@@ -237,6 +242,14 @@ function M.run(list, each)
   log.debug('clone', 'batch of %d, %d at a time', #list, M.parallel)
   async.main()
   fire('PackChangedPre', list)
+  if lead then
+    -- The slots go in this order.
+    local front, back = {}, {}
+    for _, c in ipairs(list) do
+      table.insert(lead.names[c.spec.name] and front or back, c)
+    end
+    list = vim.list_extend(front, back)
+  end
   local slots = async.semaphore(M.parallel)
   local total, done, counted = #list, 0, {}
   local function count(name)
@@ -274,12 +287,35 @@ function M.run(list, each)
     running[name] = t
     tasks[#tasks + 1] = { c = c, t = t }
   end
+  local led = lead
+    and async.spawn(
+      'pep clone lead',
+      ---@async
+      function()
+        for _, x in ipairs(tasks) do
+          if lead.names[x.c.spec.name] then
+            local ok, r = async.pawait(x.t)
+            if not ok or not r.ok or stopped[x.c.spec.name] then
+              return
+            end
+          end
+        end
+        async.main()
+        local ok, err = pcall(lead.ready)
+        if not ok and err ~= 'closed' then
+          events.report(tostring(err), vim.log.levels.ERROR)
+        end
+      end
+    )
 
   for i, x in ipairs(tasks) do
     local name = x.c.spec.name
     local ok, r = async.pawait(x.t)
     if not ok and async.is_closing() then
       -- The batch itself is closing: so is every clone in it, with nothing left on disk.
+      if led then
+        led:close()
+      end
       for j = i, #tasks do
         local y = tasks[j]
         running[y.c.spec.name] = nil
@@ -299,6 +335,9 @@ function M.run(list, each)
       remove(x.c.path)
     end
     stopped[name] = nil
+  end
+  if led then
+    async.pawait(led)
   end
 
   async.main()

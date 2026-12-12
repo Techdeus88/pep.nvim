@@ -499,10 +499,11 @@ end
 ---@param specs table[] what the first call gets
 ---@param confirm? boolean|'no'
 ---@param each? boolean report each plugin as it installs
+---@param lead? pep.Lead
 ---@return table[] specs # less those pep could not install, which vim.pack must not get
 ---@return table<string, string> why # by name, for those
 ---@return boolean|'no'|nil confirm # what is left for vim.pack to ask
-local function first_clones(specs, confirm, each)
+local function first_clones(specs, confirm, each, lead)
   if confirm == 'no' or vim.v.vim_did_enter ~= 1 then
     log.debug(
       'disk',
@@ -566,7 +567,7 @@ local function first_clones(specs, confirm, each)
     end
   end
 
-  local res = require('pep.clone').run(list, each)
+  local res = require('pep.clone').run(list, each, lead)
   log.debug('disk', 'first clones: %d installed, failed %s', vim.tbl_count(res.installed), res.failed)
   -- Read again: a clone takes a while.
   lock = read_json(M.lockfile()) or {}
@@ -596,8 +597,9 @@ end
 ---@param plugins pep.Plugin[]
 ---@param confirm? boolean|'no' ask before installing, vim.pack's prompt; 'no': answered, with no
 ---@param release? boolean the batch hold() kept the first call for: each is reported as it installs
+---@param lead? pep.Lead which of them to install first, when pep clones them
 ---@return pep.Plugin[] failed not on disk afterwards
-function M.add(plugins, confirm, release)
+function M.add(plugins, confirm, release, lead)
   -- Only vim.pack's own fields: it deep-copies every spec, and `data` holds functions.
   local specs, names = {}, {}
   for _, p in ipairs(plugins) do
@@ -640,7 +642,7 @@ function M.add(plugins, confirm, release)
       specs[#specs + 1] = s
     end
     adding = true
-    local ok, a, b, c = pcall(first_clones, specs, confirm, release)
+    local ok, a, b, c = pcall(first_clones, specs, confirm, release, lead)
     if not ok then
       adding = false
       error(a, 0)

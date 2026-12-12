@@ -30,8 +30,9 @@ end
 --- cycles found, each a path that ends where it starts.
 ---@param list pep.Plugin[] in declaration order
 ---@param plugins table<string, pep.Plugin>
+---@param first? pep.Plugin the one to come before all others, after what it needs
 ---@return string[][] cycles
-function M.build(list, plugins)
+function M.build(list, plugins, first)
   local mark = {} ---@type table<pep.Plugin, 'open'|'done'>
   local stack = {} ---@type pep.Plugin[]
   local rank = 0
@@ -67,6 +68,9 @@ function M.build(list, plugins)
     p.rank = rank
   end
 
+  if first then
+    visit(first)
+  end
   for _, p in ipairs(list) do
     if not mark[p] then
       visit(p)
@@ -88,7 +92,7 @@ end
 ---@param report fun(msg: string, level?: integer)
 function M.check(report)
   local state = require('pep.state')
-  for _, path in ipairs(M.build(state.list, state.plugins)) do
+  for _, path in ipairs(M.build(state.list, state.plugins, require('pep.theme').plugin)) do
     local key = table.concat(path, '\0')
     if not reported[key] then
       reported[key] = true
@@ -98,7 +102,8 @@ function M.check(report)
   end
 end
 
---- Plugins sorted the way they load: dependencies first, else in declaration order.
+--- Plugins sorted the way they load: your colorscheme's first, dependencies before what
+--- needs them, else in declaration order.
 ---@param plugins pep.Plugin[]
 ---@return pep.Plugin[]
 function M.sort(plugins)
