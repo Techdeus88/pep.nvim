@@ -373,14 +373,12 @@ M.is_cmd_stub = is_stub
 
 --- The replayed command's own error, a missing argument say: not pep's, so it shows
 --- where Neovim shows one you typed, on the command line, as Neovim words it. It is
---- logged too, with `shown` set so no subscriber shows it again.
+--- logged too, with `shown` set so nothing shows it again.
 ---@param err string
 local function command_error(err)
   local msg = err:match('Vim%b():(.*)$') or err:match('Vim:(.*)$') or err
   api.nvim_echo({ { msg } }, true, { err = true })
-  if events.has('Report') then
-    events.emit('Report', { msg = msg, level = vim.log.levels.ERROR, source = 'command', shown = true })
-  end
+  events.report(msg, vim.log.levels.ERROR, nil, { source = 'command', shown = true })
 end
 
 ---@param name string

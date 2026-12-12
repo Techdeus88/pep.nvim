@@ -317,7 +317,7 @@ local function resolve_load(data, dep_only, notes)
   elseif load ~= 'trigger' and triggered and not only_mappings(data) then
     notes[#notes + 1] = ('sets load = `%s`, so its triggers are ignored'):format(load)
   end
-  if data.replay and load ~= 'later' and load ~= 'now_if_args' then
+  if data.replay and load ~= 'later' and load ~= 'now_if_args' and load ~= 'later_if_args' then
     notes[#notes + 1] = ('sets `replay`, which only a `later` plugin uses, but its load is `%s`'):format(load)
   end
   local when = load

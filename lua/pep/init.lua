@@ -7,6 +7,7 @@
 -- plugins are missing, waits for the UI, so the window can show them install, then
 -- installs, arms and loads them.
 
+local addon = require('pep.addon')
 local async = require('pep.async')
 local build = require('pep.build')
 local disk = require('pep.disk')
@@ -20,6 +21,7 @@ local state = require('pep.state')
 local log = require('pep.log')
 
 local levels, hrtime = vim.log.levels, vim.uv.hrtime
+---@class pep.Api what `require('pep')` gives; add-ons offer more, while they are on
 local M = {}
 
 ---@class pep.Import
@@ -33,6 +35,8 @@ local M = {}
 ---@field self? boolean|table keep pep itself updated through vim.pack; a table pins it; default true
 ---@field module? boolean require() of a plugin's module loads the plugin; default true
 ---@field disable_runtime? string[] list of runtime plugins to disable; default {}
+---@field addons? boolean|table<string, pep.AddonValue> by name: false leaves one out, a table gives it options, a
+---module name or a function puts yours in its place; `false` for all: pep alone. Default: pep's own, all on
 ---@field debug? boolean log every step pep takes to the session's log file (:Pep log); default false
 ---@field start_time? integer `vim.uv.hrtime()` your init.lua took on its first line, for `stats()`;
 ---default: when the OS started Neovim
@@ -58,6 +62,13 @@ M.default_opts = {
   },
   module = true,
   debug = false,
+  -- The only place in pep that knows an add-on by name.
+  addons = {
+    messages = true,
+    stats = true,
+    status = true,
+    updates = true,
+  },
   specs = {
     import = { 'plugins' },
   },
@@ -74,6 +85,7 @@ local option_types = {
   confirm = { 'boolean' },
   module = { 'boolean' },
   debug = { 'boolean' },
+  addons = { 'table', 'boolean' },
   self = { 'boolean' },
   defer = { 'boolean', 'function' },
   dev = { 'string', nil },
@@ -86,6 +98,11 @@ local option_types = {
 --- an add() meanwhile joins it
 local deferred
 
+---@class pep.BaseStats
+---@field startup_ms number
+---@field source 'init'|'os'|'cpu' what it counts from
+---@field count integer how many plugins your specs list
+
 --- Time from the host's process start to a usable editor, frozen at UIEnter — the same point
 --- every other manager measures to, before any VeryLazy work.
 ---
@@ -97,7 +114,7 @@ local deferred
 --- It counts from your `start_time`, or, with none, from when the OS started Neovim, which
 --- also covers Neovim's own startup before init.lua. `source` says which: 'init' for
 --- `start_time`, 'os', or 'cpu' where the OS could not say (CPU time so far: a few ms short).
----@return { startup_ms: number, source: 'init'|'os'|'cpu', count: number } }
+---@return pep.BaseStats
 function M.base_stats()
   local start, source = M.start_time()
   return {
@@ -302,45 +319,25 @@ end
 ---@class pep.AskReq
 ---@field verb string
 ---@field names string[]
----@field done fun(yes: boolean)
 ---@field question? string
----@field fallback? fun()
----@field footer? boolean
+---@field footer? boolean the question is about pep itself, which has no row
 
---- Ask yes or no about plugins. A feature that listens to `Ask` and sets `handled`
---- asks its own way, then calls `done`. Without one, `fallback` runs, or Neovim's
---- confirm asks `question`.
---- With `footer`, the question is about pep itself, which has no row: the footer asks.
+--- Ask yes or no about plugins, and wait for the answer: whoever answers `Ask` asks it
+--- their own way, else Neovim's confirm asks `question`.
+---@async
 ---@param req pep.AskReq
+---@return boolean yes
 function M.ask(req)
   log.debug('ask', '%s %s?', req.verb, table.concat(req.names or {}, ', '))
-  local d = { verb = req.verb, names = req.names, done = req.done, footer = req.footer }
-  if events.has('Ask') then
-    events.emit('Ask', d)
+  local yes = events.ask('Ask', req)
+  if yes == nil then
+    yes = vim.fn.confirm(req.question, '&Yes\n&No', 2) == 1
   end
-  if d.handled then
-    log.debug('ask', 'a feature asks')
-    return
-  elseif req.fallback then
-    log.debug('ask', 'the fallback asks')
-    return req.fallback()
-  end
-  local yes = vim.fn.confirm(req.question, '&Yes\n&No', 2) == 1
   log.debug('ask', 'answered %s', yes and 'yes' or 'no')
-  req.done(yes)
+  return yes == true
 end
 
---- ask(), waited for: whether the answer was yes.
----@async
----@param req { verb: string, names: string[], question?: string, footer?: boolean }
----@return boolean yes
-function M.ask_async(req)
-  return async.callback(function(answered)
-    M.ask({ verb = req.verb, names = req.names, question = req.question, footer = req.footer, done = answered })
-  end) == true
-end
-
---- Ask before a batch installs, when `confirm` says to and a feature can ask. Returns
+--- Ask before a batch installs, when `confirm` says to and someone answers `Ask`. Returns
 --- what is left for vim.pack's own prompt: `confirm` as it was when nothing asked, false
 --- after a yes, 'no' after a no.
 ---@async
@@ -354,28 +351,14 @@ local function ask_install(install, confirm)
       missing[#missing + 1] = p.name
     end
   end
-  if #missing == 0 or not events.has('Ask') then
+  if #missing == 0 or not events.answered('Ask') then
     log.debug('install', 'ask: nothing to ask (%d missing)', #missing)
     return confirm
   end
   log.debug('install', 'ask: install %s?', table.concat(missing, ', '))
-  local handled, yes = false, false
-  async.callback(function(answered)
-    local d = events.emit('Ask', {
-      verb = 'Install',
-      names = missing,
-      done = function(y)
-        yes = y
-        answered()
-      end,
-    })
-    handled = d.handled == true
-    if not handled then
-      answered()
-    end
-  end)
-  if not handled then
-    log.debug('install', 'ask: no feature asked; vim.pack may ask')
+  local yes = events.ask('Ask', { verb = 'Install', names = missing })
+  if yes == nil then
+    log.debug('install', 'ask: no answer; vim.pack may ask')
     return confirm
   end
   log.debug('install', 'ask: answered %s', yes and 'yes' or 'no')
@@ -787,6 +770,9 @@ function M.setup(opts)
     _G.pep = M
   end
   local wrong = validate(M.opts)
+  -- Before anything else happens, so they see all of it.
+  local addons = M.opts.addons == true and M.default_opts.addons or M.opts.addons
+  addon.start(type(addons) == 'table' and addons or {})
   disable_runtime(M.opts.disable_runtime)
   for _, msg in ipairs(wrong) do
     events.report(msg, levels.WARN)
@@ -934,19 +920,28 @@ function M.plugin(name)
   return state.plugins[name]
 end
 
---- What pep is doing now, as text for your statusline, winbar or tabline; '' when it is
---- idle. pep redraws the bars while there is work. Its `%` are escaped for a bar, so in an
---- option it goes inside `%{%...%}`. examples/statusline.lua has it in several of them.
----@param opts? pep.StatusOpts
----@return string
-function M.status(opts)
-  return require('pep.status').status(opts)
+--- Every plugin's record, in the order your specs declare them. pep's own list: read it,
+--- do not change it.
+---@return pep.Plugin[]
+function M.plugins()
+  return state.list
 end
 
---- The same as data, to draw it your own way; nil when pep is idle.
----@return pep.Progress?
-function M.progress()
-  return require('pep.status').progress()
+--- Turn an add-on on (true, or a table of options), off (false), or put yours in its place
+--- (a module name, a function, or a table with `use`): as under `addons` in setup(), at
+--- any time after it.
+---@param name string
+---@param value? pep.AddonValue default true
+---@return boolean on
+function M.addon(name, value)
+  if not M.opts then
+    events.report('addon(): call setup() first', levels.ERROR)
+    return false
+  end
+  if value == nil then
+    value = true
+  end
+  return addon.set(name, value)
 end
 
 M.now = handler.now

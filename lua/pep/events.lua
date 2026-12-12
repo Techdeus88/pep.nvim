@@ -1,8 +1,15 @@
--- Event bus. Core modules announce what happened; features and user code listen.
+-- Event bus. Core modules announce what happened; add-ons and user code listen.
 -- Subscribers run in priority order and may change the payload. An event that
 -- allows it is cancelled by setting `data.cancel = true`.
+--
+-- Three ways to take part:
+--   on()      a function, run inside the emit: it may change the payload, and must be quick
+--   stream()  a task reads the events in order, on a later tick, and never holds pep up
+--   answer()  take over one thing pep hands out: a question, a report, what vim.pack says.
+--             One at a time. While nobody answers, or the answer fails, pep does it itself.
 
 local M = {}
+local async = require('pep.async')
 local logs = require('pep.log')
 
 ---@class pep.Sub
@@ -13,7 +20,8 @@ local logs = require('pep.log')
 ---@field off? fun() set right after the record is made
 
 -- Every event pep emits, with its payload. Subscribing to a name not listed
--- here warns, so a typo never fails silently. Features add theirs with `define()`.
+-- here warns, so a typo never fails silently. An add-on adds its own with `define()`;
+-- those that come from pep's own add-ons are here too, so listening never depends on one.
 ---@type table<string, true>
 M.names = {
   Collect = true, -- { value, origin, root? }           what a spec file, inline root or add() gave, before it is
@@ -51,17 +59,25 @@ M.names = {
   Updated = true, -- { names, updated, failed, total, ms, restart }   and ended
   Deleting = true, -- { names }                         vim.pack.del starts
   Deleted = true, -- { names, deleted, failed, ms }      and ended
-  Progress = true, -- { title, done?, total?, name?, status, percent?, build? }
-  --                                                    vim.pack's progress, a check's or a build's
+  Progress = true, -- { title, done?, total?, name?, status }  pep's own clones, batches of updates or a check
+  Synced = true, -- {}                                  :Pep sync installed what was missing, and cleaned
   Report = true, -- { msg, level, plugin?, source?, shown? }    pep has something to tell the user; plugin: the name
   --                                                    it is about. A subscriber that shows it sets handled = true
-  Ask = true, -- { verb, names, done }                  a yes or no about plugins; set handled = true and
-  --                                                    call done(yes) to ask it your own way
+  Answer = true, -- { name, on }                        someone answers `name` from now on, or no longer
+}
+
+-- What pep hands out to whoever answers it.
+---@type table<string, true>
+M.answerable = {
+  Ask = true, -- { verb, names, question?, footer? }    a yes or no about plugins: return it, when you have it.
+  --                                                    footer: it is about pep itself, which has no row
+  Report = true, -- the event's payload                 show it. handled or shown: someone did, it is only to log
+  Said = true, -- pep.Said                              something vim.pack was about to print (disk.lua)
 }
 
 -- Mirrored as `User pep<Name>` for config code that prefers autocmds.
 -- Disk events stay off this list: PackChanged already carries more.
-M.public = { Load = true, LoadError = true, Later = true, Done = true, Updates = true, Message = true }
+M.public = { Load = true, LoadError = true, Later = true, Done = true }
 
 ---@type table<string, pep.Sub[]>
 local subs = {}
@@ -113,7 +129,7 @@ function M.traceback(err)
   return debug.traceback(err, 2)
 end
 
---- Declare an event a feature emits.
+--- Declare an event an add-on emits.
 ---@param name string
 function M.define(name)
   M.names[name] = true
@@ -150,7 +166,7 @@ function M.on(name, fn, opts)
 end
 
 -- Events too frequent for a debug line each.
-local quiet_events = { Progress = true, BuildOutput = true, Report = true, Message = true }
+local quiet_events = { Progress = true, BuildOutput = true, Report = true }
 
 ---@param list? pep.Sub[]
 ---@param name string
@@ -198,8 +214,7 @@ function M.emit(name, data)
   end
   dispatch(subs[name], name, data)
   dispatch(subs['*'], name, data)
-  -- Not for a debug line: the log keeps those, and one per step would run this for each.
-  if M.public[name] and not (name == 'Message' and data.level == vim.log.levels.DEBUG) then
+  if M.public[name] then
     local p = data.plugin
     vim.api.nvim_exec_autocmds('User', {
       pattern = 'pep' .. name,
@@ -208,12 +223,6 @@ function M.emit(name, data)
         name = p and (type(p) == 'table' and p.name or p),
         reason = data.reason,
         err = data.err and tostring(data.err),
-        -- Updates: how many are pending.
-        count = data.results and vim.tbl_count(data.results),
-        -- Message: what was logged.
-        msg = data.msg,
-        level = data.level,
-        source = data.source,
       },
     })
   end
@@ -228,17 +237,142 @@ function M.has(name)
   return (a ~= nil and #a > 0) or (b ~= nil and #b > 0)
 end
 
---- Tell the user something. The message feature takes this over by subscribing
---- to Report; with no subscriber it falls back to vim.notify.
+--- Events, for a task to read in order: `next()` gives { name, data }. The payload is the
+--- one the subscribers had; by the time it is read, what it points at may have moved on.
+---@param names string[]
+---@return pep.Stream stream close() ends the subscription too
+function M.stream(names)
+  local s = async.stream()
+  local offs = {}
+  for _, name in ipairs(names) do
+    offs[#offs + 1] = M.on(name, function(data, event)
+      s.push({ event, data })
+    end)
+  end
+  local close = s.close
+  s.close = function()
+    for _, off in ipairs(offs) do
+      off()
+    end
+    offs = {}
+    close()
+  end
+  return s
+end
+
+-- Answers -------------------------------------------------------------------
+
+---@class pep.Answer
+---@field fn function
+---@field open table<vim.async.Task, true> the questions it is still thinking about
+
+---@type table<string, pep.Answer>
+local answers = {}
+
+--- Answer `name`, one of M.answerable, from now on. `fn` gets the payload. For `Ask` it
+--- may await, and returns the answer. For `Report` and `Said` it runs inside pep's call,
+--- so it must not wait: queue the payload and return; false leaves it to pep.
+---@param name string
+---@param fn function
+---@return fun() release
+function M.answer(name, fn)
+  if not M.answerable[name] then
+    error(('pep hands out no `%s`'):format(tostring(name)), 2)
+  elseif answers[name] then
+    error(('`%s` is answered already'):format(name), 2)
+  end
+  local a = { fn = fn, open = {} }
+  answers[name] = a
+  logs.debug('event', 'answer %s: taken', name)
+  M.emit('Answer', { name = name, on = true })
+  return function()
+    if answers[name] ~= a then
+      return
+    end
+    answers[name] = nil
+    logs.debug('event', 'answer %s: released', name)
+    -- What it had not answered yet goes back to pep.
+    for task in pairs(a.open) do
+      task:close()
+    end
+    M.emit('Answer', { name = name, on = false })
+  end
+end
+
+---@param name string
+---@return boolean
+function M.answered(name)
+  return answers[name] ~= nil
+end
+
+---@param name string
+---@param err any
+local function answer_failed(name, err)
+  local msg = ('answering %s failed: %s'):format(name, tostring(err))
+  logs.log('ERROR', 'pep', msg)
+  vim.notify('pep: ' .. msg, vim.log.levels.ERROR)
+end
+
+--- Put a question to whoever answers `name`, and wait for the answer. Nil when nobody
+--- does, it failed, or it stopped before it had one: ask it yourself then.
+---@async
+---@param name string
+---@param data table
+---@return any answer
+function M.ask(name, data)
+  local a = answers[name]
+  if not a then
+    return nil
+  end
+  local task = async.spawn('pep answer ' .. name, a.fn, data)
+  a.open[task] = true
+  local ok, res = async.pawait(task)
+  a.open[task] = nil
+  if ok then
+    return res
+  end
+  -- Closed from here: whoever asked is closing, and nobody wants the answer.
+  if not task:completed() then
+    task:close()
+  elseif answers[name] == a then
+    answer_failed(name, res)
+  end
+  return nil
+end
+
+--- Hand something to whoever answers `name`, without waiting.
+---@param name string
+---@param data table
+---@return boolean taken
+function M.hand(name, data)
+  local a = answers[name]
+  if not a then
+    return false
+  end
+  local ok, res = pcall(a.fn, data)
+  if not ok then
+    answer_failed(name, res)
+    return false
+  end
+  return res ~= false
+end
+
+--- Tell the user something. A subscriber to Report may show it, setting `handled`; else
+--- whoever answers Report does; else vim.notify.
 ---@param msg string
 ---@param level? integer vim.log.levels, default INFO
 ---@param plugin? string the plugin it is about
-function M.report(msg, level, plugin)
+---@param more? { source?: string, shown?: boolean } shown: the user has seen it, this is only to log
+function M.report(msg, level, plugin, more)
   level = level or vim.log.levels.INFO
-  local list = subs.Report
-  if list and #list > 0 then
-    M.emit('Report', { msg = msg, level = level, plugin = plugin })
-  else
+  local d = { msg = msg, level = level, plugin = plugin }
+  for k, v in pairs(more or {}) do
+    d[k] = v
+  end
+  if M.has('Report') then
+    M.emit('Report', d)
+  end
+  if not M.hand('Report', d) and not d.handled and not d.shown then
     vim.notify('pep: ' .. msg, level)
   end
   local names = { [0] = 'TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR' }

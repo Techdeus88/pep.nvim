@@ -266,8 +266,7 @@ function M.update()
 end
 
 --- `:pep update pep`: update pep and its extensions now, as each full check does in
---- the background, and say on the footer how it went. With `confirm`, the footer asks
---- first. The new code runs after a restart.
+--- the background, and say how it went. With `confirm`, it asks first. The new code runs after a restart.
 ---@param confirm? boolean
 function M.update_now(confirm)
   local events = require('pep.events')
@@ -276,12 +275,8 @@ function M.update_now(confirm)
     ---@async
     function()
       local ask = { verb = 'Update', names = { 'pep' }, footer = true, question = 'Update pep?' }
-      if confirm and not require('pep').ask_async(ask) then
+      if confirm and not require('pep').ask(ask) then
         return
-      end
-      local ui = package.loaded['pep.features.ui']
-      if ui then
-        ui.open()
       end
       local moved, errs = async.await(M.update())
       for _, err in vim.spairs(errs) do

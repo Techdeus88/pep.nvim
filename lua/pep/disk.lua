@@ -10,6 +10,7 @@ local state = require('pep.state')
 local log = require('pep.log')
 
 local api, uv = vim.api, vim.uv
+local group = api.nvim_create_augroup('pep_disk', { clear = true })
 
 local M = {}
 
@@ -62,6 +63,154 @@ function M.busy()
   return async.pack_busy > 0
 end
 
+-- What vim.pack says ---------------------------------------------------------
+
+-- vim.pack prints through vim.api.nvim_echo and vim.notify. While it is at work both are
+-- wrapped, if someone answers `Said` or the call is one of pep's own, which says nothing.
+-- What it says then goes to whoever answers, and is printed as ever when they leave it.
+
+---@class pep.Said something vim.pack was about to print
+---@field kind 'progress'|'notice'
+---@field msg string without its `vim.pack: `
+---@field level integer vim.log.levels
+---@field source 'vim.pack'|'git' git: what git warned with, which vim.pack passes on
+---@field status? 'running'|'success' a progress, from here on
+---@field percent? integer
+---@field title? string `Installing plugins` of `Installing plugins (3/9) - name`
+---@field done? integer
+---@field total? integer
+---@field name? string the plugin that just ended
+
+-- vim.pack gives a progress message's id back with the next one. Neovim takes a text it
+-- has not seen as a new message, but refuses a number, so this is safe whoever prints that.
+local said_id = 'vim.pack'
+local listening, muted = 0, 0
+local unwrap ---@type fun()?
+
+--- vim.pack is done applying updates, however that went and whoever asked: what is still
+--- updating then failed, since it gets PackChangedPre and never PackChanged.
+---@param text string
+---@param status string
+local function settle(text, status)
+  if status == 'running' or not text:find('^Applying updates') then
+    return
+  end
+  for _, p in ipairs(state.list) do
+    if p.activity == 'updating' then
+      log.debug('disk', '%s: still updating when vim.pack was done: failed', p.name)
+      state.activity(p, nil)
+    end
+  end
+end
+
+local function wrap()
+  local echo, notify = api.nvim_echo, vim.notify
+  -- A notifier set up meanwhile may have kept these, and go on calling them.
+  local on = true
+
+  local function on_echo(chunks, history, o)
+    if not on or type(o) ~= 'table' or o.source ~= 'vim.pack' then
+      return echo(chunks, history, o)
+    elseif muted > 0 then
+      return o.id or said_id
+    end
+    local text = table.concat(vim.tbl_map(function(c)
+      return c[1]
+    end, chunks))
+    local title, done, total, name = text:match('^(.-) %((%d+)/(%d+)%)%s*%-?%s*(.*)$')
+    local taken = events.hand('Said', {
+      kind = 'progress',
+      msg = text,
+      level = vim.log.levels.INFO,
+      source = 'vim.pack',
+      status = o.status == 'running' and 'running' or 'success',
+      percent = o.percent,
+      title = title or text,
+      done = tonumber(done),
+      total = tonumber(total),
+      name = name ~= '' and name or nil,
+    })
+    if not taken then
+      return echo(chunks, history, o)
+    end
+    -- Not printed, so the Progress autocmd that would say so never comes.
+    settle(text, o.status)
+    return o.id or said_id
+  end
+
+  local function on_notify(msg, level, o)
+    local own = type(msg) == 'string' and msg:match('^vim%.pack: (.*)$')
+    if not on or type(msg) ~= 'string' then
+      return notify(msg, level, o)
+    elseif not own then
+      -- Git's words come as git wrote them: only who calls tells them apart.
+      local caller = debug.getinfo(2, 'S')
+      if not (caller and caller.source:find('vim[/\\]pack%.lua$')) then
+        return notify(msg, level, o)
+      end
+    end
+    if muted > 0 then
+      return
+    end
+    local taken = events.hand('Said', {
+      kind = 'notice',
+      msg = own or msg,
+      level = level or vim.log.levels.INFO,
+      source = own and 'vim.pack' or 'git',
+    })
+    if not taken then
+      return notify(msg, level, o)
+    end
+  end
+
+  api.nvim_echo, vim.notify = on_echo, on_notify
+  return function()
+    on = false
+    -- A replacement made meanwhile stays, such as a notifier plugin's.
+    if api.nvim_echo == on_echo then
+      api.nvim_echo = echo
+    end
+    if vim.notify == on_notify then
+      vim.notify = notify
+    end
+  end
+end
+
+--- Listen to what vim.pack says until the returned function is called. Calls can nest.
+---@param mute? boolean it reaches nobody
+---@return fun() release
+local function listen(mute)
+  if not mute and not events.answered('Said') then
+    return function() end
+  end
+  listening, muted = listening + 1, muted + (mute and 1 or 0)
+  unwrap = unwrap or wrap()
+  return function()
+    listening, muted = listening - 1, muted - (mute and 1 or 0)
+    if listening == 0 and unwrap then
+      unwrap()
+      unwrap = nil
+    end
+  end
+end
+
+-- Its review tab applies updates and deletes plugins after the call that opened it is over.
+api.nvim_create_autocmd('FileType', {
+  group = group,
+  pattern = 'nvim-pack',
+  callback = function(ev)
+    local release = listen()
+    api.nvim_create_autocmd('BufWipeout', {
+      group = group,
+      buffer = ev.buf,
+      once = true,
+      callback = vim.schedule_wrap(release),
+    })
+  end,
+})
+
+-- Calls ---------------------------------------------------------------------
+
 --- A vim.pack call, framed by PackOpPre and PackOp, with git's progress on each row for
 --- installs and updates.
 ---@async
@@ -83,12 +232,15 @@ local function call(op, names, fn, ...)
   local start = uv.hrtime()
   local watch = op == 'add' or op == 'update'
   local ok, res = async.pack(function(...)
+    local release = listen()
     -- Its git commands report how far they are, on each plugin's row.
     local restore = watch and progress.watch()
     local r = vim.F.pack_len(pcall(fn, ...))
     if restore then
       restore()
     end
+    -- What it says last, it has scheduled.
+    vim.schedule(release)
     if not r[1] then
       error(r[2], 0)
     end
@@ -105,55 +257,21 @@ local function call(op, names, fn, ...)
   return ok, res
 end
 
---- Swallow what vim.pack says until the returned function runs. Through the messages
---- feature when it is there, which already stands between vim.pack and Neovim.
----@return fun()
-local function mute()
-  local msgs = package.loaded['pep.features.messages']
-  if msgs then
-    return msgs.mute()
-  end
-  local echo, notify = api.nvim_echo, vim.notify
-  local function on_echo(chunks, history, o)
-    if type(o) == 'table' and o.source == 'vim.pack' then
-      return 0
-    end
-    return echo(chunks, history, o)
-  end
-  local function on_notify(msg, ...)
-    if type(msg) == 'string' and msg:find('^vim%.pack') then
-      return
-    end
-    return notify(msg, ...)
-  end
-  api.nvim_echo, vim.notify = on_echo, on_notify
-  return function()
-    if api.nvim_echo == on_echo then
-      api.nvim_echo = echo
-    end
-    if vim.notify == on_notify then
-      vim.notify = notify
-    end
-  end
-end
-
 --- A vim.pack call pep makes for itself: no events, no progress on a row, and nothing
 --- vim.pack says reaches you.
 ---@async
 ---@param fn function
 ---@return boolean ok, any result
 function M.quiet(fn, ...)
-  local unmute
-  local ok, res = async.pack(function(...)
-    unmute = mute()
-    return fn(...)
+  return async.pack(function(...)
+    local release = listen(true)
+    local r = vim.F.pack_len(pcall(fn, ...))
+    vim.schedule(release)
+    if not r[1] then
+      error(r[2], 0)
+    end
+    return unpack(r, 2, r.n)
   end, ...)
-  -- vim.pack schedules its progress reports, the last one after the call returns.
-  async.tick()
-  if unmute then
-    unmute()
-  end
-  return ok, res
 end
 
 --- A copy of `v` that Neovim's API can convert. vim.pack sends each spec through
@@ -953,7 +1071,6 @@ local function record(name)
   return p and not p.dir and p or nil
 end
 
-local group = api.nvim_create_augroup('pep_disk', { clear = true })
 local activities = { install = 'installing', update = 'updating', delete = 'deleting' }
 
 ---@param d vim.event.packchanged.data
@@ -990,24 +1107,14 @@ events.on('Progress', function(d)
   end
 end)
 
--- A plugin whose update failed gets PackChangedPre and never PackChanged. vim.pack says
--- when it is done applying, however that went and whoever asked, its review tab included:
--- what is still updating then failed. It says so a tick late, after its last PackChanged.
+-- vim.pack says it is done applying a tick late, after its last PackChanged.
 api.nvim_create_autocmd('Progress', {
   group = group,
   pattern = 'vim.pack',
   callback = function(ev)
     local d = ev.data
     local text = type(d.text) == 'table' and table.concat(d.text, '\n') or tostring(d.text)
-    if d.status == 'running' or not text:find('^Applying updates') then
-      return
-    end
-    for _, p in ipairs(state.list) do
-      if p.activity == 'updating' then
-        log.debug('disk', '%s: still updating when vim.pack was done: failed', p.name)
-        state.activity(p, nil)
-      end
-    end
+    settle(text, d.status)
   end,
 })
 

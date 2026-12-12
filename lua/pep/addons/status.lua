@@ -1,18 +1,16 @@
--- What pep is doing now, for your statusline: pep.status() as text, pep.progress() as data.
--- pep sets no statusline of its own. This file loads on the first call of either, and
--- listens from then on; while there is work, it redraws the bars so the meter moves.
+-- The status add-on: what pep is doing now, for your statusline. pep sets none of its own.
+--   pep.status(opts?)  as text, '' when it is idle
+--   pep.progress()     as data
+-- While there is work it redraws the bars, so the meter moves.
 --
 -- It follows Activity, which every kind of work reports, and reads how far each plugin is
 -- from its record as it draws: git's percent has no event of its own.
 
 local async = require('pep.async')
-local events = require('pep.events')
 local state = require('pep.state')
 
-local M = {}
-
 -- How often the bars are redrawn while there is work, in ms.
-M.interval = 100
+local interval = 100
 
 ---@class pep.Progress what pep is doing now
 ---@field kind pep.Activity
@@ -25,59 +23,25 @@ M.interval = 100
 ---@field width? integer cells the meter takes; 0 for none; default 10
 ---@field hl? string highlight group for the meter; your bar's background stays behind it
 
+---@class pep.Api
+---@field status? fun(opts?: pep.StatusOpts): string what pep is doing now, as statusline text
+---@field progress? fun(): pep.Progress? the same as data; nil when it is idle
+
 ---@class pep.Job one kind of work, for as long as any plugin is at it
 ---@field names string[] every plugin it is about, in the order they came
 ---@field has table<string, true> the same, to look up
+---@field began table<string, true> those seen at it
 ---@field ended table<string, true>
 ---@field framed? boolean an event of its own ends it, not its last plugin
-
----@type table<pep.Activity, pep.Job>
-local jobs = {}
 
 -- Shown first when there are several: what you most likely wait for.
 ---@type pep.Activity[]
 local order = { 'installing', 'updating', 'building', 'deleting', 'checking' }
 
-local redrawing = false
-
 local function redraw()
   -- An error in your statusline is Neovim's to report: it must not end the redraws.
   pcall(vim.cmd.redrawstatus, { bang = true })
   pcall(vim.cmd.redrawtabline)
-end
-
---- Redraw the bars until the work ends, and once more then. It sleeps first: the first
---- call of status() comes from inside a redraw.
-local function keep_redrawing()
-  if redrawing then
-    return
-  end
-  redrawing = true
-  async.spawn(
-    'pep status',
-    ---@async
-    function()
-      repeat
-        async.sleep(M.interval)
-        redraw()
-      until next(jobs) == nil
-      redrawing = false
-    end
-  )
-end
-
----@param kind pep.Activity
----@param framed? boolean
----@return pep.Job
-local function job_of(kind, framed)
-  local job = jobs[kind]
-  if not job then
-    job = { names = {}, has = {}, ended = {} }
-    jobs[kind] = job
-    keep_redrawing()
-  end
-  job.framed = job.framed or framed
-  return job
 end
 
 ---@param job pep.Job
@@ -90,60 +54,18 @@ local function join(job, name)
   job.ended[name] = nil
 end
 
----@param kind pep.Activity
+--- `name` is at it now.
+---@param job pep.Job
 ---@param name string
-local function leave(kind, name)
-  local job = jobs[kind]
-  if not job then
-    return
-  end
-  if job.has[name] then
-    job.ended[name] = true
-  end
-  if not job.framed and vim.tbl_count(job.ended) == #job.names then
-    jobs[kind] = nil
-  end
+local function begin(job, name)
+  join(job, name)
+  job.began[name] = true
 end
 
-events.on('Activity', function(d)
-  if d.from then
-    leave(d.from, d.plugin.name)
-  end
-  if d.to then
-    join(job_of(d.to), d.plugin.name)
-  end
-end)
-
--- A check fetches a few plugins at a time: without this its total would grow as it goes.
-events.on('Checking', function(d)
-  local job = job_of('checking', true)
-  for _, name in ipairs(d.names) do
-    join(job, name)
-  end
-end)
-events.on('Checked', function()
-  jobs.checking = nil
-end)
-
--- An update names every plugin it looks at, and few have anything new: those that do join
--- as they start to move.
-events.on('Updating', function()
-  job_of('updating', true)
-end)
-events.on('Updated', function()
-  jobs.updating = nil
-end)
-
--- What was under way before the first call.
-for _, p in ipairs(state.list) do
-  if p.activity then
-    join(job_of(p.activity), p.name)
-  end
-end
-
---- What pep is doing now, the first of `order` when it does several things. nil: nothing.
+--- How far the first of `order` is, when pep does several things.
+---@param jobs table<pep.Activity, pep.Job>
 ---@return pep.Progress?
-function M.progress()
+local function progress(jobs)
   if next(jobs) == nil then
     return nil
   end
@@ -153,7 +75,8 @@ function M.progress()
       local done, sum, known, names = 0, 0, false, {}
       for _, name in ipairs(job.names) do
         local p = state.plugins[name]
-        if job.ended[name] then
+        -- Its record may say it has ended before the event that does has been read.
+        if job.ended[name] or (job.began[name] and (not p or p.activity ~= kind)) then
           done, sum, known = done + 1, sum + 100, true
         else
           -- One that waits its turn, for a check's slot say, is not at it yet.
@@ -190,11 +113,11 @@ local function meter(percent, width)
   return ('█'):rep(full) .. last .. (' '):rep(width - full - (last ~= '' and 1 or 0))
 end
 
---- What pep is doing now, as statusline text: '' when it is idle.
+--- `p` as statusline text.
+---@param p? pep.Progress
 ---@param opts? pep.StatusOpts
 ---@return string
-function M.status(opts)
-  local p = M.progress()
+local function text(p, opts)
   if not p then
     return ''
   end
@@ -205,7 +128,7 @@ function M.status(opts)
     or p.kind
   what = what:gsub('%%', '%%%%')
   if not p.percent then
-    local frame = math.floor(vim.uv.hrtime() / 1e6 / M.interval) % #frames + 1
+    local frame = math.floor(vim.uv.hrtime() / 1e6 / interval) % #frames + 1
     return ('%s %s'):format(frames[frame], what)
   end
   local width = opts.width or 10
@@ -217,10 +140,99 @@ function M.status(opts)
   return ('%s %s%3d%%%%'):format(what, bar, p.percent)
 end
 
---- Whether the bars are being redrawn. For tests.
----@return boolean
-function M.redrawing()
-  return redrawing
-end
+---@async
+---@param me pep.Me
+return function(me)
+  ---@type table<pep.Activity, pep.Job>
+  local jobs = {}
+  local redrawing = false
 
-return M
+  --- Redraw the bars until the work ends, and once more then.
+  local function keep_redrawing()
+    if redrawing then
+      return
+    end
+    redrawing = true
+    me.task(
+      'redraw',
+      ---@async
+      function()
+        repeat
+          redraw()
+          async.sleep(interval)
+        until next(jobs) == nil
+        redrawing = false
+        redraw()
+      end
+    )
+  end
+
+  ---@param kind pep.Activity
+  ---@param framed? boolean
+  ---@return pep.Job
+  local function job_of(kind, framed)
+    local job = jobs[kind]
+    if not job then
+      job = { names = {}, has = {}, began = {}, ended = {} }
+      jobs[kind] = job
+      keep_redrawing()
+    end
+    job.framed = job.framed or framed
+    return job
+  end
+
+  ---@param kind pep.Activity
+  ---@param name string
+  local function leave(kind, name)
+    local job = jobs[kind]
+    if not job then
+      return
+    end
+    if job.has[name] then
+      job.ended[name] = true
+    end
+    if not job.framed and vim.tbl_count(job.ended) == #job.names then
+      jobs[kind] = nil
+    end
+  end
+
+  me.offer('progress', function()
+    return progress(jobs)
+  end)
+  me.offer('status', function(opts)
+    return text(progress(jobs), opts)
+  end)
+
+  local next_event = me.events('Activity', 'Checking', 'Checked', 'Updating', 'Updated')
+  -- What was under way before it was turned on.
+  for _, p in ipairs(state.list) do
+    if p.activity then
+      begin(job_of(p.activity), p.name)
+    end
+  end
+
+  for name, d in next_event do
+    if name == 'Activity' then
+      if d.from then
+        leave(d.from, d.plugin.name)
+      end
+      if d.to then
+        begin(job_of(d.to), d.plugin.name)
+      end
+    elseif name == 'Checking' then
+      -- A check fetches a few at a time: without this its total would grow as it goes.
+      local job = job_of('checking', true)
+      for _, n in ipairs(d.names) do
+        join(job, n)
+      end
+    elseif name == 'Checked' then
+      jobs.checking = nil
+    elseif name == 'Updating' then
+      -- An update names every plugin it looks at, and few have anything new: those that
+      -- do join as they start to move.
+      job_of('updating', true)
+    elseif name == 'Updated' then
+      jobs.updating = nil
+    end
+  end
+end

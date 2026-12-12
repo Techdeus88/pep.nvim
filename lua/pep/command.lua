@@ -2,18 +2,20 @@
 -- build never holds the editor; what it has to say comes back as a report.
 --
 --   :Pep                  how many plugins are in each state
---   :Pep check [name..]   fetch and say which have updates, moving none
 --   :Pep update [name..]  update, with vim.pack's review tab; ! applies without it
 --   :Pep update pep       update pep itself
 --   :Pep restore [name..] back to the commits the lockfile records; ! without asking
---   :Pep sync             install what is missing, clean, then check
+--   :Pep sync             install what is missing, then clean
 --   :Pep cancel [name..]  stop installs pep is cloning: the first of a session, in the UI
 --   :Pep clean            delete what no spec names any more; ! without asking
 --   :Pep del name..       delete plugins from disk; ! without asking
 --   :Pep build name..     run builds again
 --   :Pep load name..      load plugins now
 --   :Pep log              open this session's log
+--
+-- Add-ons bring more, and may take one of these over (addon.lua).
 
+local addon = require('pep.addon')
 local async = require('pep.async')
 local events = require('pep.events')
 local state = require('pep.state')
@@ -23,9 +25,10 @@ local levels = vim.log.levels
 
 local M = {}
 
+--- The plugins a command was given by name; it says which it does not know.
 ---@param names string[]
 ---@return pep.Plugin[] found, string[] unknown
-local function plugins(names)
+function M.plugins(names)
   local found, unknown = {}, {}
   for _, name in ipairs(names) do
     local p = state.plugins[name]
@@ -39,6 +42,15 @@ local function plugins(names)
     events.report(('no plugin %s'):format(table.concat(unknown, ', ')), levels.WARN)
   end
   return found, unknown
+end
+local plugins = M.plugins
+
+--- Every plugin's name, to complete.
+---@return string[]
+function M.plugin_names()
+  return vim.tbl_map(function(p)
+    return p.name
+  end, state.list)
 end
 
 -- Commands that hand vim.pack work: they return first, so the command line clears
@@ -140,7 +152,7 @@ local function clean(bang)
     return events.report('nothing to clean')
   end
   local question = ('Delete %s?'):format(table.concat(names, ', '))
-  if not bang and not require('pep').ask_async({ verb = 'Delete', names = names, question = question }) then
+  if not bang and not require('pep').ask({ verb = 'Delete', names = names, question = question }) then
     return
   end
   disk.del(names, { force = true })
@@ -152,22 +164,6 @@ function subs.clean(_, bang)
     ---@async
     function()
       clean(bang)
-    end
-  )
-end
-
-function subs.check(args)
-  run(
-    'check',
-    ---@async
-    function()
-      local names = #args > 0 and vim.tbl_map(function(p)
-        return p.name
-      end, (plugins(args))) or nil
-      if names and #names == 0 then
-        return
-      end
-      require('pep.check').run(names)
     end
   )
 end
@@ -195,7 +191,7 @@ function subs.restore(args, bang)
       end, moved)
       local question = ('Move %s back to the commits the lockfile records?'):format(table.concat(names, ', '))
       local ask = not bang and require('pep').confirms()
-      if ask and not require('pep').ask_async({ verb = 'Restore', names = names, question = question }) then
+      if ask and not require('pep').ask({ verb = 'Restore', names = names, question = question }) then
         return
       end
       local start = vim.uv.hrtime()
@@ -283,7 +279,7 @@ function subs.del(args, bang)
             #specced == 1 and (specced[1] .. ' is') or (table.concat(specced, ', ') .. ' are')
           )
       end
-      if not bang and not require('pep').ask_async({ verb = 'Delete', names = names, question = question }) then
+      if not bang and not require('pep').ask({ verb = 'Delete', names = names, question = question }) then
         return
       end
       -- force: a plugin in use this session too; its code stays loaded until a restart.
@@ -313,7 +309,7 @@ function subs.sync(_, bang)
     function()
       async.pawait(require('pep').install())
       clean(bang)
-      require('pep.check').run()
+      events.emit('Synced')
     end
   )
 end
@@ -340,15 +336,34 @@ function subs.log()
   vim.cmd.split(vim.fn.fnameescape(require('pep.log').path))
 end
 
+--- Every subcommand there is now, pep's and the add-ons'.
+---@return string[]
+local function names()
+  local all = vim.tbl_extend('force', {}, subs, addon.commands)
+  all[''] = nil
+  return vim.tbl_keys(all)
+end
+
 --- Run `:Pep {sub} {args}`.
 ---@param fargs string[]
 ---@param bang boolean
 function M.run(fargs, bang)
+  local theirs = addon.commands[fargs[1] or '']
+  if theirs then
+    log.debug('command', ':Pep%s %s, from an add-on', bang and '!' or '', table.concat(fargs, ' '))
+    return run(
+      fargs[1] or '(bare)',
+      ---@async
+      function()
+        theirs.run(vim.list_slice(fargs, 2), bang)
+      end
+    )
+  end
   local sub = fargs[1] or 'status'
   local fn = subs[sub]
   log.debug('command', ':Pep%s %s', bang and '!' or '', table.concat(fargs, ' '))
   if not fn then
-    local all = vim.tbl_keys(subs)
+    local all = names()
     table.sort(all)
     return events.report(('no subcommand `%s`; there are %s'):format(sub, table.concat(all, ', ')), levels.WARN)
   end
@@ -363,13 +378,14 @@ function M.complete(lead, line)
   local words = vim.split(line, '%s+', { trimempty = true })
   local n = #words - (lead == '' and 0 or 1)
   local res
-  local named = { update = true, build = true, load = true, check = true, restore = true }
+  local named = { update = true, build = true, load = true, restore = true }
+  local theirs = addon.commands[words[2] or '']
   if n <= 1 then
-    res = vim.tbl_keys(subs)
+    res = names()
+  elseif theirs then
+    res = theirs.complete and theirs.complete() or {}
   elseif named[words[2]] then
-    res = vim.tbl_map(function(p)
-      return p.name
-    end, state.list)
+    res = M.plugin_names()
     if words[2] == 'update' then
       res[#res + 1] = 'pep'
     end

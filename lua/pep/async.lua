@@ -486,6 +486,89 @@ function M.pack(fn, ...)
   return unpack(r, 2, r.n)
 end
 
+-- Streams --------------------------------------------------------------------------
+
+---@class pep.Stream
+---@field push fun(item: any) add an item; from anywhere, a fast event too
+---@field next async fun(): any wait for the next item; nil once it is closed and empty
+---@field take fun(): any the next item if one is there already, else nil
+---@field close fun() nothing more comes: a waiting reader gets nil
+
+--- A queue between code that must not wait and a task that does: push() returns at once,
+--- and the reader wakes on a later tick. So what reads a stream never runs inside what
+--- fills it. One reader at a time. Before VimEnter no tick comes, so what is pushed while
+--- init.lua runs is read right after it.
+---@return pep.Stream
+function M.stream()
+  local items, first, last = {}, 1, 0
+  local closed = false
+  local wake ---@type fun()? set while the reader waits
+  local s = {}
+
+  function s.take()
+    if first > last then
+      return nil
+    end
+    local item = items[first]
+    items[first] = nil
+    first = first + 1
+    return item
+  end
+
+  function s.push(item)
+    if closed or item == nil then
+      return
+    end
+    last = last + 1
+    items[last] = item
+    if wake then
+      wake()
+    end
+  end
+
+  function s.close()
+    closed = true
+    if wake then
+      wake()
+    end
+  end
+
+  ---@async
+  function s.next()
+    while first > last do
+      if closed then
+        return nil
+      end
+      async.await(function(done) ---@param done fun()
+        local waiting = true
+        wake = function()
+          wake = nil
+          vim.schedule(function()
+            if waiting then
+              waiting = false
+              done()
+            end
+          end)
+        end
+        return {
+          close = function(_, cb)
+            waiting, wake = false, nil
+            if cb then
+              cb()
+            end
+          end,
+          is_closing = function()
+            return not waiting
+          end,
+        }
+      end)
+    end
+    return s.take()
+  end
+
+  return s
+end
+
 ---@type table<string, vim.async.Semaphore>
 local repos = {}
 
@@ -737,13 +820,20 @@ function M.entered(ui)
   end
 end
 
+---@type table<table, function> the `done` of each callback() under way
+local waited = {} -- luacheck: ignore 241
+
 --- Call a callback-style function that ends by calling `done(...)`, and wait for it:
 --- a build's `function(p, done)`, or a yes or no someone asks their own way.
 ---@async
 ---@param fn fun(done: fun(...))
 ---@return any ...
 function M.callback(fn)
-  return async.await(function(done)
+  local key = {}
+  local r = vim.F.pack_len(pcall(async.await, function(done) ---@param done fun(...: any)
+    -- One nobody keeps would be collected, and end the wait at a moment of Lua's choosing:
+    -- a build that never calls it is to hit its timeout.
+    waited[key] = done
     local called = false
     fn(function(...)
       if not called then
@@ -751,7 +841,12 @@ function M.callback(fn)
         done(...)
       end
     end)
-  end)
+  end))
+  waited[key] = nil
+  if not r[1] then
+    error(r[2], 0)
+  end
+  return unpack(r, 2, r.n)
 end
 
 ---@class pep.RetryOpts

@@ -1,7 +1,11 @@
--- An update check: fetch each plugin and say which have updates, moving none. Fetches run
--- side by side, each holding its repo's lock, so an update of that repo waits for it, and
--- each shows how far it is on its plugin's row. A fetch the network failed is tried again
--- (git.fetch); closing the check's task stops every fetch still running.
+-- The updates add-on: `:Pep check` fetches each plugin and says which have updates, moving
+-- none; so does :Pep sync once it is done. It never checks unasked.
+--   pep.check(names?)  the same, as a task
+--   pep.updates()      what the last check found
+--
+-- Fetches run side by side, each holding its repo's lock, so an update of that repo waits
+-- for it, and each shows how far it is on its plugin's row. A fetch the network failed is
+-- tried again (git.fetch); closing the check's task stops every fetch still running.
 
 local async = require('pep.async')
 local events = require('pep.events')
@@ -11,34 +15,20 @@ local progress = require('pep.progress')
 local state = require('pep.state')
 local log = require('pep.log')
 
-local M = {}
-
 ---@class pep.Update
 ---@field from string the checked-out commit
 ---@field to string where an update would move it
 ---@field commits integer how many commits that is ahead of `from`; 0 when it moves back
 
---- What the last check found, by plugin name: the plugins with updates. A plugin it
---- did not reach keeps what an earlier check said.
----@type table<string, pep.Update>
-M.updates = {}
-
--- An update or a delete settles what a check found about those plugins.
-events.on('Pack', function(d)
-  if d.kind == 'update' or d.kind == 'delete' then
-    M.updates[d.name] = nil
-  end
-end)
-
 --- At most this many fetches at once, as vim.pack runs its own.
-M.parallel = 2 * (vim.uv.available_parallelism() or 1)
+local parallel = 2 * (vim.uv.available_parallelism() or 1)
 
 local title = 'Checking for updates'
 
 --- The plugins a check can fetch: on disk, and from git. A local `dir` is yours.
 ---@param names? string[]
 ---@return pep.Plugin[]
-function M.checkable(names)
+local function checkable(names)
   local list = names and vim.tbl_map(function(name)
     return state.plugins[name]
   end, names) or state.list
@@ -98,7 +88,7 @@ end
 --- One line on what a check found.
 ---@param d pep.CheckResult
 ---@return string
-function M.summary(d)
+local function summary(d)
   local names = vim.tbl_keys(d.updates)
   table.sort(names)
   local parts = {}
@@ -122,10 +112,11 @@ end
 --- Check `names`, or every plugin, for updates. Framed by Checking and Checked, and
 --- reported in one line; each failed fetch is reported with git's reason.
 ---@async
+---@param found table<string, pep.Update> what checks have found so far, kept up to date
 ---@param names? string[]
 ---@return pep.CheckResult
-function M.run(names)
-  local plugins = M.checkable(names)
+local function check(found, names)
+  local plugins = checkable(names)
   local start = vim.uv.hrtime()
   local d = {
     names = vim.tbl_map(function(p)
@@ -135,9 +126,9 @@ function M.run(names)
     failed = {},
     ms = 0,
   }
-  log.debug('check', 'check %s, %d at a time', plugins, M.parallel)
+  log.debug('check', 'check %s, %d at a time', plugins, parallel)
   events.emit('Checking', { names = d.names })
-  local slots = async.semaphore(M.parallel)
+  local slots = async.semaphore(parallel)
   local done = 0
   local tasks = {}
   for _, p in ipairs(plugins) do
@@ -153,7 +144,7 @@ function M.run(names)
         end
         d.updates[p.name], d.failed[p.name] = update, err
         if not err then
-          M.updates[p.name] = update
+          found[p.name] = update
         end
         done = done + 1
         if events.has('Progress') then
@@ -176,8 +167,53 @@ function M.run(names)
   for name, err in vim.spairs(d.failed) do
     events.report(('could not fetch `%s`: %s'):format(name, err), vim.log.levels.WARN, name)
   end
-  events.report(M.summary(d))
+  events.report(summary(d))
   return d
 end
 
-return M
+---@class pep.Api
+---@field check? fun(names?: string[]): vim.async.Task<pep.CheckResult> check these plugins, or all, for updates
+---@field updates? fun(): table<string, pep.Update> what checks found, by plugin name: those with updates. One the
+---last check did not reach keeps what an earlier one said
+
+---@async
+---@param me pep.Me
+return function(me)
+  ---@type table<string, pep.Update>
+  local found = {}
+
+  me.offer('updates', function()
+    return found
+  end)
+  me.offer('check', function(names)
+    return me.task('check', check, found, names)
+  end)
+  me.command('check', {
+    ---@async
+    run = function(args)
+      local names
+      if #args > 0 then
+        local known = require('pep.command').plugins(args)
+        if #known == 0 then
+          return
+        end
+        names = vim.tbl_map(function(p)
+          return p.name
+        end, known)
+      end
+      check(found, names)
+    end,
+    complete = function()
+      return require('pep.command').plugin_names()
+    end,
+  })
+
+  for name, d in me.events('Pack', 'Synced') do
+    if name == 'Synced' then
+      me.task('check', check, found)
+    elseif d.kind == 'update' or d.kind == 'delete' then
+      -- That settles what a check found about it.
+      found[d.name] = nil
+    end
+  end
+end
