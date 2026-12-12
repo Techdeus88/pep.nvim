@@ -97,40 +97,14 @@ local deferred
 --- It counts from your `start_time`, or, with none, from when the OS started Neovim, which
 --- also covers Neovim's own startup before init.lua. `source` says which: 'init' for
 --- `start_time`, 'os', or 'cpu' where the OS could not say (CPU time so far: a few ms short).
----@return { startup_ms: number, source: 'init'|'os'|'cpu', plugins: table<string, pep.Plugin>, list: pep.Plugin[] } }
----@param opts? { plugins?: boolean, pack?: boolean } what to add beyond the startup time
-function M.stats(opts)
-  opts = opts or {}
+---@return { startup_ms: number, source: 'init'|'os'|'cpu', count: number } }
+function M.base_stats()
   local start, source = M.start_time()
-  local s = { startup_ms = state.startup_ms or (vim.uv.hrtime() - start) / 1e6, source = source }
-  if opts.plugins then
-    s.plugins = vim.tbl_map(function(p)
-      return {
-        name = p.name,
-        src = p.src,
-        version = p.version,
-        spec = vim.deepcopy(p.data),
-        origin = p.origin, -- what you declared, and where
-        load = p.load,
-        when = p.when,
-        deps = p.deps,
-        state = p.state,
-        reason = p.reason,
-        order = p.order, -- what happened this session
-        path = p.path,
-        rev = p.rev,
-        err = p.err,
-      }
-    end, state.list)
-  end
-  -- No git. nil while vim.pack is writing, and before pep's own first call to it: that
-  -- one reads the lockfile for the whole session, so a get() ahead of it, from a dashboard
-  -- on a first start, makes vim.pack clone over what pep installs and then delete it.
-  if opts.pack and disk.idle() then
-    local ok, list = pcall(vim.pack.get, nil, { info = false })
-    s.pack = ok and list or nil
-  end
-  return s
+  return {
+    startup_ms = state.startup_ms or (vim.uv.hrtime() - start) / 1e6,
+    source = source,
+    count = vim.tbl_count(state.list),
+  }
 end
 
 --- What the startup stat counts from, as a `vim.uv.hrtime()` value, and where it came from.
