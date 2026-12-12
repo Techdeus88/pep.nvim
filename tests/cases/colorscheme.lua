@@ -75,7 +75,7 @@ H.after_startup(function()
     H.eq(loaded, { 'modly', 'colory', 'alpha.nvim', 'beta.nvim' }, 'what it needs, then itself, then the rest')
   elseif H.phase == 3 then
     H.eq(at_return, { 'colory', 'loaded', 'registered' }, 'the rest waits, your colors do not')
-    H.eq(#disk.locked_missing(), 1, 'for a plugin the lockfile lists')
+    H.eq(#H.task(disk.locked_missing), 1, 'for a plugin the lockfile lists')
   else
     H.eq(at_return, { nil, 'registered', 'registered' }, 'nothing on disk: all of it waits')
   end
