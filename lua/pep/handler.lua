@@ -938,6 +938,16 @@ function M.now_if_args(fn)
   end
 end
 
+--- `later` when Neovim started with a file argument, `now` when it did not.
+---@param fn function
+function M.later_if_args(fn)
+  if vim.fn.argc(-1) > 0 then
+    M.later(fn)
+  else
+    M.now(fn)
+  end
+end
+
 -- registry ------------------------------------------------------------------
 
 --- Add a trigger. Its name is also its spec field.

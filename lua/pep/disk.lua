@@ -990,6 +990,27 @@ events.on('Progress', function(d)
   end
 end)
 
+-- A plugin whose update failed gets PackChangedPre and never PackChanged. vim.pack says
+-- when it is done applying, however that went and whoever asked, its review tab included:
+-- what is still updating then failed. It says so a tick late, after its last PackChanged.
+api.nvim_create_autocmd('Progress', {
+  group = group,
+  pattern = 'vim.pack',
+  callback = function(ev)
+    local d = ev.data
+    local text = type(d.text) == 'table' and table.concat(d.text, '\n') or tostring(d.text)
+    if d.status == 'running' or not text:find('^Applying updates') then
+      return
+    end
+    for _, p in ipairs(state.list) do
+      if p.activity == 'updating' then
+        log.debug('disk', '%s: still updating when vim.pack was done: failed', p.name)
+        state.activity(p, nil)
+      end
+    end
+  end,
+})
+
 api.nvim_create_autocmd('PackChanged', {
   group = group,
   callback = function(ev)

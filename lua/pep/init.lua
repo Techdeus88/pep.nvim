@@ -960,9 +960,25 @@ function M.plugin(name)
   return state.plugins[name]
 end
 
+--- What pep is doing now, as text for your statusline, winbar or tabline; '' when it is
+--- idle. pep redraws the bars while there is work. Its `%` are escaped for a bar, so in an
+--- option it goes inside `%{%...%}`. examples/statusline.lua has it in several of them.
+---@param opts? pep.StatusOpts
+---@return string
+function M.status(opts)
+  return require('pep.status').status(opts)
+end
+
+--- The same as data, to draw it your own way; nil when pep is idle.
+---@return pep.Progress?
+function M.progress()
+  return require('pep.status').progress()
+end
+
 M.now = handler.now
 M.later = handler.later
 M.now_if_args = handler.now_if_args
+M.later_if_args = handler.later_if_args
 M.on = events.on
 
 return M
