@@ -2,6 +2,8 @@
 -- with the views and how long startup took, and one view at a time below it.
 --
 --   <Tab>, <S-Tab>   the next view, the one before     q   close
+--   =  +             taller, and back: half the screen, three quarters, all of it. One key,
+--                    without Shift and with it
 --   <Enter>          open what is under the cursor, or close it: a plugin's details, the
 --                    plugins behind a trigger, a group of triggers
 --   In Plugins, on the plugins you selected, or else the one under the cursor:
@@ -24,8 +26,8 @@ local api = vim.api
 
 local M = {}
 
--- How much of the screen it takes, and how long it slides, in ms.
-local ratio, slide_up, slide_down = 0.5, 180, 140
+-- How much of the screen it takes, the first as it opens, and how long it slides, in ms.
+local sizes, slide_up, slide_down = { 0.5, 0.75, 1 }, 180, 140
 
 -- The events that change what a view shows.
 local heard = {
@@ -61,6 +63,40 @@ local keys_ns = api.nvim_create_namespace('pep.ui.keys')
 ---@field finish fun() gone at once
 ---@field visible fun(): boolean
 
+--- The heights of a tabpage's windows, to put back once the drawer has had their rows.
+---@param tabpage integer
+---@return { [1]: integer, [2]: integer }[] windows with their height, in order
+local function heights(tabpage)
+  local list = {}
+  for _, w in ipairs(api.nvim_tabpage_list_wins(tabpage)) do
+    if api.nvim_win_get_config(w).relative == '' then
+      list[#list + 1] = { w, api.nvim_win_get_height(w) }
+    end
+  end
+  return list
+end
+
+--- Give them back, if these are still the windows there are.
+---@param tabpage integer
+---@param before { [1]: integer, [2]: integer }[]
+local function restore(tabpage, before)
+  if not api.nvim_tabpage_is_valid(tabpage) then
+    return
+  end
+  local now = heights(tabpage)
+  for i = 1, math.max(#now, #before) do
+    if not (now[i] and before[i] and now[i][1] == before[i][1]) then
+      return
+    end
+  end
+  -- Twice, as winrestcmd() does: a window gets its rows from those beside it.
+  for _ = 1, 2 do
+    for _, item in ipairs(before) do
+      api.nvim_win_set_height(item[1], item[2])
+    end
+  end
+end
+
 --- Open it. Its tasks are the add-on's, so they end with that.
 ---@param me pep.Me
 ---@param enter boolean go to it
@@ -79,9 +115,12 @@ function M.open(me, enter)
   local first = {} ---@type pep.Row for places: the first row there is
   local places = {} ---@type table<integer, pep.Row> view -> the row its cursor goes to
   local closing = false
+  local size = 1 -- which of `sizes` it has
   local unread = { warnings = 0, errors = 0 }
 
   local main = api.nvim_get_current_win()
+  local tabpage, screen = api.nvim_get_current_tabpage(), vim.o.lines
+  local before = heights(tabpage)
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = 'wipe'
   pcall(api.nvim_buf_set_name, buf, 'pep://drawer')
@@ -157,7 +196,7 @@ function M.open(me, enter)
   ---@return { [1]: string, [2]: string }[]
   local function hints()
     if tab ~= 1 then
-      local rest = { { 'tab', 'views' }, { 'q', 'close' } }
+      local rest = { { 'tab', 'views' }, { 'q', 'close' }, { '=/+', 'size' } }
       return views[tab].tail and rest or vim.list_extend({ { '<enter>', 'open or close' } }, rest)
     end
     return {
@@ -170,6 +209,7 @@ function M.open(me, enter)
       { 'a', next(selected) and 'none' or 'all' },
       { 'tab', 'views' },
       { 'q', 'close' },
+      { '=/+', 'size' },
     }
   end
 
@@ -407,44 +447,53 @@ function M.open(me, enter)
 
   -- The window ---------------------------------------------------------------------
 
+  --- The rows its size comes to. At most what the windows above can spare: Neovim keeps
+  --- 'winminheight' rows of each.
   local function full_height()
-    return math.max(2, math.floor((vim.o.lines - vim.o.cmdheight) * ratio))
+    return math.max(2, math.floor((vim.o.lines - vim.o.cmdheight) * sizes[size]))
   end
 
   --- Resize it, its bottom edge where it was. 'splitkeep' may move the cursor and scroll
   --- the rows as it does: they stay as they were, or go to the top, as far as the cursor
-  --- stays in view.
+  --- stays in view; and with more room than rows below them, they come down to fill it.
   ---@param height integer
   ---@param top? boolean
   local function resize(height, top)
     api.nvim_win_call(win, function()
       local view = vim.fn.winsaveview()
       api.nvim_win_resize(win, -1, height, { anchor = 'bottom' })
-      if top and view.lnum < vim.fn.winheight(win) then
+      local rows = vim.fn.winheight(win)
+      if top and view.lnum < rows then
         view.topline = 1
       end
+      view.topline = math.min(view.topline, math.max(1, api.nvim_buf_line_count(buf) - rows + 1))
       vim.fn.winrestview(view)
     end)
     draw_keys()
   end
 
-  --- The bottom edge stays put and the top one moves: that is what makes it slide.
+  local slides = 0
+
+  --- The bottom edge stays put and the top one moves: that is what makes it slide. One that
+  --- starts takes over from the one under way.
   ---@param from integer
   ---@param to fun(): integer
   ---@param ms integer
-  ---@param on fun(): boolean
+  ---@param top? boolean keep the rows at the top
   ---@param after? fun()
-  local function slide(from, to, ms, on, after)
+  local function slide(from, to, ms, top, after)
+    slides = slides + 1
+    local mine = slides
     me.task(
       'slide',
       ---@async
       function()
         local start, t = vim.uv.hrtime(), 0
-        while t < 1 and on() and alive() do
+        while t < 1 and mine == slides and alive() do
           t = math.min((vim.uv.hrtime() - start) / 1e6 / ms, 1)
           local eased = 1 - (1 - t) ^ 3
           local height = math.max(1, math.floor(from + (to() - from) * eased + 0.5))
-          resize(height, not closing)
+          resize(height, top)
           if t < 1 then
             async.sleep(12)
           end
@@ -472,6 +521,9 @@ function M.open(me, enter)
     if api.nvim_win_is_valid(win) then
       pcall(api.nvim_win_close, win, true)
     end
+    if vim.o.lines == screen then
+      restore(tabpage, before)
+    end
     if api.nvim_buf_is_valid(buf) then
       pcall(api.nvim_buf_delete, buf, { force = true })
     end
@@ -495,17 +547,9 @@ function M.open(me, enter)
       end
       api.nvim_set_current_win(main)
     end
-    slide(
-      api.nvim_win_get_height(win),
-      function()
-        return 1
-      end,
-      slide_down,
-      function()
-        return true
-      end,
-      self.finish
-    )
+    slide(api.nvim_win_get_height(win), function()
+      return 1
+    end, slide_down, false, self.finish)
   end
 
   local function on(event, opts, fn)
@@ -563,6 +607,21 @@ function M.open(me, enter)
     go(-1)
   end)
   map('q', 'close', self.close)
+
+  ---@param by integer
+  local function grow(by)
+    local to = math.min(math.max(size + by, 1), #sizes)
+    if to ~= size and not closing then
+      size = to
+      slide(api.nvim_win_get_height(win), full_height, by > 0 and slide_up or slide_down)
+    end
+  end
+  map('=', 'taller', function()
+    grow(1)
+  end)
+  map('+', 'less tall', function()
+    grow(-1)
+  end)
 
   map('<CR>', 'open what is under the cursor, or close it', function()
     local row = at[api.nvim_win_get_cursor(win)[1]]
@@ -671,9 +730,7 @@ function M.open(me, enter)
   places[1] = first
   draw()
   spin()
-  slide(2, full_height, slide_up, function()
-    return not closing
-  end)
+  slide(2, full_height, slide_up, true)
   return self
 end
 
