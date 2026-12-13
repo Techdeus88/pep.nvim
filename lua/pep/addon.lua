@@ -122,10 +122,10 @@ local function handle(a)
     later(events.answer(name, fn))
   end
 
-  --- Add `require('pep').<name>()`. For others to find, add-ons included: they call it if
+  --- Add `require('pep').<name>`, a function or a table of them. For others to find, add-ons included: they call it if
   --- it is there, and never require() you.
   ---@param name string
-  ---@param fn function
+  ---@param fn function|table<string, function>
   function me.offer(name, fn)
     alive()
     local pep = require('pep') --[[@as table<string, any>]]

@@ -13,7 +13,8 @@
 -- Its filetype is `pep`, for keys and options of your own.
 --
 -- While it is open it listens to pep, and redraws when something happened: many events at
--- once draw once. Closing it ends all of that.
+-- once draw once. pep prints nothing meanwhile; warnings and errors you have not read yet
+-- are counted on the Logs tab. Closing it ends all of that.
 
 local async = require('pep.async')
 local cells = require('pep.addons.ui.cells')
@@ -58,6 +59,7 @@ local keys_ns = api.nvim_create_namespace('pep.ui.keys')
 ---@field focus fun()
 ---@field close fun() slide down, then finish
 ---@field finish fun() gone at once
+---@field visible fun(): boolean
 
 --- Open it. Its tasks are the add-on's, so they end with that.
 ---@param me pep.Me
@@ -77,6 +79,7 @@ function M.open(me, enter)
   local first = {} ---@type pep.Row for places: the first row there is
   local places = {} ---@type table<integer, pep.Row> view -> the row its cursor goes to
   local closing = false
+  local unread = { warnings = 0, errors = 0 }
 
   local main = api.nvim_get_current_win()
   local buf = api.nvim_create_buf(false, true)
@@ -111,6 +114,24 @@ function M.open(me, enter)
 
   local function alive()
     return not self.closed and api.nvim_win_is_valid(win) and api.nvim_buf_is_valid(buf)
+  end
+
+  --- Whether you can see it: it is not on its way out, nor in another tabpage.
+  ---@return boolean
+  function self.visible()
+    return not closing and alive() and api.nvim_win_get_tabpage(win) == api.nvim_get_current_tabpage()
+  end
+
+  --- Count what you would want to know of, unless you are looking at it.
+  ---@param item { [1]: string, [2]: table }
+  local function note(item)
+    -- The messages add-on tells of each report again, and of what vim.pack said.
+    local level = item[1] == (require('pep').messages and 'Message' or 'Report') and item[2].level or 0
+    if views[tab].tail or level < vim.log.levels.WARN then
+      return
+    end
+    local kind = level >= vim.log.levels.ERROR and 'errors' or 'warnings'
+    unread[kind] = unread[kind] + 1
   end
 
   -- Drawing --------------------------------------------------------------------
@@ -177,6 +198,13 @@ function M.open(me, enter)
       local n = view.count()
       left[#left + 1] =
         { (' %s%s '):format(view.name, n > 0 and ' ' .. n or ''), i == tab and 'PepTabActive' or 'PepTab' }
+      if view.tail then
+        for kind, look in vim.spairs({ errors = { '✗', 'PepAlert' }, warnings = { '▲', 'PepKey' } }) do
+          if unread[kind] > 0 then
+            left[#left + 1] = { ('%s%d '):format(look[1], unread[kind]), look[2] }
+          end
+        end
+      end
     end
     local picked = vim.tbl_count(selected)
     if tab == 1 then
@@ -360,8 +388,14 @@ function M.open(me, enter)
     'drawer',
     ---@async
     function()
-      while queue.next() and alive() do
-        while queue.take() do
+      while true do
+        local item = queue.next()
+        if not item or not alive() then
+          return
+        end
+        while item do
+          note(item)
+          item = queue.take()
         end
         draw()
         spin()
@@ -497,6 +531,9 @@ function M.open(me, enter)
     tab = (tab - 1 + by) % #views + 1
     at = {}
     places[tab] = places[tab] or first
+    if views[tab].tail then
+      unread = { warnings = 0, errors = 0 }
+    end
     draw()
     spin()
   end

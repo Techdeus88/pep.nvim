@@ -1,12 +1,19 @@
--- The status add-on: what pep is doing now, for your statusline. pep sets none of its own.
---   pep.status(opts?)  as text, '' when it is idle
---   pep.progress()     as data
+-- The components add-on: pep in your statusline, in parts you place yourself. Each gives its
+-- text, '' when it has nothing to say. pep puts none of them anywhere for you.
+--   pep.components.status(opts?)     what pep is doing now: `installing 3/12`
+--   pep.components.progress(opts?)   how far that is: a meter and a percent
+--   pep.components.updates(opts?)    how many plugins have an update: `↑ 3`
+--   pep.progress()                   the first two as data, for a look of your own
 -- While there is work it redraws the bars, so the meter moves.
+--
+-- Under `addons`, false leaves one out, and a table gives one its options:
+--   components = { updates = false, progress = { width = 6, hl = 'DiagnosticInfo' } }
 --
 -- It follows Activity, which every kind of work reports, and reads how far each plugin is
 -- from its record as it draws: git's percent has no event of its own.
 
 local async = require('pep.async')
+local events = require('pep.events')
 local state = require('pep.state')
 
 -- How often the bars are redrawn while there is work, in ms.
@@ -19,13 +26,19 @@ local interval = 100
 ---@field percent? integer how far all of them are; nil: nothing has said yet
 ---@field names string[] the plugins at it now
 
----@class pep.StatusOpts
----@field width? integer cells the meter takes; 0 for none; default 10
----@field hl? string highlight group for the meter; your bar's background stays behind it
+---@class pep.ComponentOpts
+---@field hl? string highlight group for it; your bar's background stays behind it
+---@field width? integer progress: cells the meter takes; 0 for none; default 10
+---@field icon? string updates: what stands before the number; default ↑
+
+---@class pep.Components one that is left out is nil
+---@field status? fun(opts?: pep.ComponentOpts): string what pep is doing now, as statusline text
+---@field progress? fun(opts?: pep.ComponentOpts): string how far that is
+---@field updates? fun(opts?: pep.ComponentOpts): string how many plugins have an update
 
 ---@class pep.Api
----@field status? fun(opts?: pep.StatusOpts): string what pep is doing now, as statusline text
----@field progress? fun(): pep.Progress? the same as data; nil when it is idle
+---@field components? pep.Components
+---@field progress? fun(): pep.Progress? what pep is doing now, as data; nil when it is idle
 
 ---@class pep.Job one kind of work, for as long as any plugin is at it
 ---@field names string[] every plugin it is about, in the order they came
@@ -100,49 +113,22 @@ local function progress(jobs)
   end
 end
 
-local eighths = { '▏', '▎', '▍', '▌', '▋', '▊', '▉' }
-local frames = { '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏' }
+-- The components there are, each a file of its own here: fn(progress, opts) gives its text.
+local names = { 'status', 'progress', 'updates' }
 
---- `width` cells, filled to `percent` by the eighth of a cell.
----@param percent integer
----@param width integer
+--- The highlight group around a component's text, if it has one. In a scope of its own, so
+--- what follows is drawn as before; %$ keeps your bar's background.
+---@param text string
+---@param hl? string
 ---@return string
-local function meter(percent, width)
-  local full, part = math.modf(percent / 100 * width)
-  local last = eighths[math.floor(part * 8)] or ''
-  return ('█'):rep(full) .. last .. (' '):rep(width - full - (last ~= '' and 1 or 0))
-end
-
---- `p` as statusline text.
----@param p? pep.Progress
----@param opts? pep.StatusOpts
----@return string
-local function text(p, opts)
-  if not p then
-    return ''
-  end
-  opts = opts or {}
-  -- One plugin goes by its name, more by how many are done.
-  local what = p.total > 1 and ('%s %d/%d'):format(p.kind, p.done, p.total)
-    or p.names[1] and ('%s %s'):format(p.kind, p.names[1])
-    or p.kind
-  what = what:gsub('%%', '%%%%')
-  if not p.percent then
-    local frame = math.floor(vim.uv.hrtime() / 1e6 / interval) % #frames + 1
-    return ('%s %s'):format(frames[frame], what)
-  end
-  local width = opts.width or 10
-  local bar = width > 0 and meter(p.percent, width) .. ' ' or ''
-  if opts.hl and bar ~= '' then
-    -- A scope of its own, so what follows is drawn as before; %$ keeps the background.
-    bar = ('%%#(%%$%s$%s%%#)'):format(opts.hl, bar)
-  end
-  return ('%s %s%3d%%%%'):format(what, bar, p.percent)
+local function paint(text, hl)
+  return hl and text ~= '' and ('%%#(%%$%s$%s%%#)'):format(hl, text) or text
 end
 
 ---@async
 ---@param me pep.Me
-return function(me)
+---@param opts table<string, boolean|pep.ComponentOpts>
+return function(me, opts)
   ---@type table<pep.Activity, pep.Job>
   local jobs = {}
   local redrawing = false
@@ -199,9 +185,26 @@ return function(me)
   me.offer('progress', function()
     return progress(jobs)
   end)
-  me.offer('status', function(opts)
-    return text(progress(jobs), opts)
-  end)
+
+  for name in vim.spairs(opts) do
+    if not vim.list_contains(names, name) then
+      local msg = 'components: there is no `%s`; there are %s'
+      events.report(msg:format(name, table.concat(names, ', ')), vim.log.levels.WARN)
+    end
+  end
+  local components = {} ---@type table<string, fun(o?: pep.ComponentOpts): string>
+  for _, name in ipairs(names) do
+    if opts[name] ~= false then
+      local text = require('pep.addons.components.' .. name)
+      local given = opts[name]
+      local set = type(given) == 'table' and given or {}
+      components[name] = function(o)
+        o = vim.tbl_extend('force', set, o or {})
+        return paint(text(progress(jobs), o), o.hl)
+      end
+    end
+  end
+  me.offer('components', components)
 
   local next_event = me.events('Activity', 'Checking', 'Checked', 'Updating', 'Updated')
   -- What was under way before it was turned on.

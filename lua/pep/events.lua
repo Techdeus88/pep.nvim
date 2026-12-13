@@ -358,8 +358,39 @@ function M.hand(name, data)
   return res ~= false
 end
 
---- Tell the user something. A subscriber to Report may show it, setting `handled`; else
---- whoever answers Report does; else vim.notify.
+---@type table<fun(): boolean, true>
+local screens = {}
+
+--- While `on()` is true, something on screen shows what pep does as it happens: pep then
+--- prints nothing beside it, and neither does vim.pack. All of it is still told and logged.
+---@param on fun(): boolean
+---@return fun() release
+function M.screen(on)
+  screens[on] = true
+  return function()
+    screens[on] = nil
+  end
+end
+
+--- Whether there is anything that may show it, now or later.
+---@return boolean
+function M.has_screen()
+  return next(screens) ~= nil
+end
+
+--- Whether something shows what pep does now.
+---@return boolean
+function M.on_screen()
+  for on in pairs(screens) do
+    if on() then
+      return true
+    end
+  end
+  return false
+end
+
+--- Tell the user something. Something on screen that follows pep shows it (M.screen), or a
+--- subscriber to Report does, setting `handled`; else whoever answers Report; else vim.notify.
 ---@param msg string
 ---@param level? integer vim.log.levels, default INFO
 ---@param plugin? string the plugin it is about
@@ -370,6 +401,7 @@ function M.report(msg, level, plugin, more)
   for k, v in pairs(more or {}) do
     d[k] = v
   end
+  d.shown = d.shown or M.on_screen() or nil
   if M.has('Report') then
     M.emit('Report', d)
   end

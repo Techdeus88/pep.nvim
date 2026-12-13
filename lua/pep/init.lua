@@ -69,9 +69,9 @@ M.default_opts = {
   debug = false,
   -- The only place in pep that knows an add-on by name.
   addons = {
+    components = true,
     messages = true,
     stats = true,
-    status = true,
     ui = true,
     updates = true,
   },

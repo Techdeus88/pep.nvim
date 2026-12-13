@@ -66,8 +66,9 @@ end
 -- What vim.pack says ---------------------------------------------------------
 
 -- vim.pack prints through vim.api.nvim_echo and vim.notify. While it is at work both are
--- wrapped, if someone answers `Said` or the call is one of pep's own, which says nothing.
--- What it says then goes to whoever answers, and is printed as ever when they leave it.
+-- wrapped, if someone answers `Said`, something may show it on screen (events.screen), or
+-- the call is one of pep's own, which says nothing. What it says goes to whoever answers.
+-- When they leave it, it is printed as ever, unless it is on screen already.
 
 ---@class pep.Said something vim.pack was about to print
 ---@field kind 'progress'|'notice'
@@ -130,7 +131,7 @@ local function wrap()
       total = tonumber(total),
       name = name ~= '' and name or nil,
     })
-    if not taken then
+    if not taken and not events.on_screen() then
       return echo(chunks, history, o)
     end
     -- Not printed, so the Progress autocmd that would say so never comes.
@@ -158,8 +159,13 @@ local function wrap()
       level = level or vim.log.levels.INFO,
       source = own and 'vim.pack' or 'git',
     })
-    if not taken then
+    if taken then
+      return
+    elseif not events.on_screen() then
       return notify(msg, level, o)
+    elseif (level or 0) >= vim.log.levels.WARN then
+      -- Nobody took it, so it is not told otherwise.
+      events.report(own or msg, level, nil, { source = own and 'vim.pack' or 'git' })
     end
   end
 
@@ -180,7 +186,7 @@ end
 ---@param mute? boolean it reaches nobody
 ---@return fun() release
 local function listen(mute)
-  if not mute and not events.answered('Said') then
+  if not mute and not events.answered('Said') and not events.has_screen() then
     return function() end
   end
   listening, muted = listening + 1, muted + (mute and 1 or 0)

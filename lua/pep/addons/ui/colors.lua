@@ -91,6 +91,7 @@ function M.set()
   local panel = normal.bg and mix(fg, bg, 0.035) or nil
   set('PepNormal', { fg = fg, bg = panel, ctermfg = normal.ctermfg })
   set('PepBar', { fg = muted, bg = mix(fg, bg, 0.08), ctermfg = 8 })
+  set('PepAlert', { fg = red, bg = mix(fg, bg, 0.08), bold = true, ctermfg = cred })
   -- Behind a line of keys: no fg, which would color them too.
   set('PepBarLine', { bg = mix(fg, bg, 0.08) })
   set('PepBrand', { fg = bg, bg = green, bold = true, ctermfg = 0, ctermbg = cgreen or 2 })

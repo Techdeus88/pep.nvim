@@ -1,6 +1,7 @@
 -- The messages add-on: what you see of what pep does. Everything pep reports comes here,
 -- and everything vim.pack was about to print while it works, caught mid-flight (pep.Said
--- in disk.lua). decide() says what becomes of each; all of it is kept.
+-- in disk.lua). decide() says what becomes of each; all of it is kept. While something on
+-- screen shows what pep does, the ui's drawer say, nothing is printed.
 --   pep.messages()   what was kept, oldest first
 --   :Pep messages    the same, in a split
 --
@@ -41,7 +42,9 @@ local levels = vim.log.levels
 ---@param opts pep.MessagesOpts
 ---@return 'show'|'progress'|'keep'
 local function decide(m, opts)
-  if m.kind == 'progress' then
+  if events.on_screen() then
+    return 'keep'
+  elseif m.kind == 'progress' then
     return opts.progress and 'progress' or 'keep'
   elseif m.kind == 'step' or m.shown then
     return 'keep'
@@ -257,6 +260,9 @@ return function(me, opts)
     -- Only the latest: nobody sees those between.
     if progress then
       advance(progress)
+    elseif line and events.on_screen() then
+      -- Something shows it from here on.
+      draw('', 'success')
     end
     if together and #shown > 0 then
       show_together(shown)

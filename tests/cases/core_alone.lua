@@ -41,7 +41,7 @@ H.after_startup(function()
   H.wait(function()
     return vim.g.built == 1
   end, 'the build')
-  for _, name in ipairs({ 'stats', 'status', 'progress', 'check', 'updates', 'messages' }) do
+  for _, name in ipairs({ 'stats', 'components', 'progress', 'check', 'updates', 'messages' }) do
     H.eq(pep[name], nil, 'no pep.' .. name)
   end
   H.eq(pep.base_stats().count, 2, 'base_stats() is always there')

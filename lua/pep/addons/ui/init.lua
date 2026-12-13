@@ -41,6 +41,10 @@ return function(me)
     end
   end
 
+  -- What pep does shows in the drawer while that is open: nothing is printed beside it.
+  me.defer(events.screen(function()
+    return drawer ~= nil and drawer.visible()
+  end))
   me.offer('open', open)
   me.offer('close', close)
   me.offer('toggle', toggle)

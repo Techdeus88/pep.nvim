@@ -1,6 +1,7 @@
--- The status add-on: pep.status() and pep.progress(), what pep is doing now, for a statusline. Nothing when
--- idle; a spinner until there is a percent; a name for one plugin, a count for several.
--- The bars are redrawn while there is work, and no longer.
+-- The components add-on, for a statusline: pep.components.status(), what pep is doing now;
+-- .progress(), how far that is; .updates(), how many plugins have one. Nothing when idle; a
+-- spinner until there is a percent; a name for one plugin, a count for several. The bars are
+-- redrawn while there is work, and no longer. Each can be left out, or given options.
 local H = dofile(vim.env.PEP_ROOT .. '/tests/helpers.lua')
 local pep = require('pep')
 local events = require('pep.events')
@@ -11,14 +12,15 @@ local function build()
   return ('while [ ! -e %s ]; do sleep 0.05; done'):format(gate)
 end
 
+local src, dir = H.own('beta.nvim')
 pep.setup({
   confirm = false,
-  addons = { status = true, updates = true },
+  addons = { components = true, updates = true },
   specs = {
     {
       { H.src('gamma'), cmd = 'GammaGo', build = build() },
       { H.src('alpha.nvim'), cmd = 'AlphaCmd' },
-      { H.src('beta.nvim'), cmd = 'BetaGo' },
+      { src, cmd = 'BetaGo' },
     },
   },
 })
@@ -36,11 +38,12 @@ local function settle()
   end
 end
 
---- The text as a statusline draws it.
+--- A component's text as a statusline draws it.
+---@param name 'status'|'progress'|'updates'
 ---@param opts? string the options, in Vimscript
 ---@return table
-local function drawn(opts)
-  local expr = ("%%{%%v:lua.require'pep'.status(%s)%%}|"):format(opts or '')
+local function drawn(name, opts)
+  local expr = ("%%{%%v:lua.require'pep'.components.%s(%s)%%}|"):format(name, opts or '')
   return vim.api.nvim_eval_statusline(expr, { highlights = true, maxwidth = 200 })
 end
 
@@ -56,7 +59,8 @@ H.after_startup(function()
     { kind = 'building', done = 0, total = 1, names = { 'gamma' } },
     'work that began during startup'
   )
-  H.eq(drawn().str:match('^%S+ (.*)$'), 'building gamma|', 'no percent: a spinner, then the name')
+  H.eq(drawn('status').str:match('^%S+ (.*)$'), 'building gamma|', 'no percent: a spinner, then the name')
+  H.eq(drawn('progress').str, '|', 'and no meter')
   local redraws, redrawstatus = 0, vim.cmd.redrawstatus
   rawset(vim.cmd, 'redrawstatus', function(o)
     redraws = redraws + 1
@@ -71,8 +75,9 @@ H.after_startup(function()
     return gamma.activity == nil
   end, 'the build to end')
   settle()
-  H.eq({ pep.status(), pep.progress() }, { '' }, 'idle: nothing')
-  H.eq(drawn().str, '|', 'and nothing drawn')
+  local c = assert(pep.components)
+  H.eq({ c.status(), c.progress(), c.updates(), pep.progress() }, { '', '', '' }, 'idle: nothing')
+  H.eq(drawn('status', "{'hl': 'DiagnosticInfo'}").str, '|', 'and nothing drawn')
   vim.wait(250)
   local last = redraws
   vim.wait(300)
@@ -86,8 +91,9 @@ H.after_startup(function()
   settle()
   H.eq(pep.progress().percent, nil, 'nothing has said how far it is')
   alpha.percent = 50
-  H.eq(drawn().str, 'installing 0/3 █▌          16%|', 'the meter, by eighths of a cell')
-  H.eq(drawn("{'width': 0}").str, 'installing 0/3  16%|', 'width 0: no meter')
+  H.eq(drawn('status').str, 'installing 0/3|', 'what it does; no spinner once there is a percent')
+  H.eq(drawn('progress').str, '█▌          16%|', 'the meter, by eighths of a cell')
+  H.eq(drawn('progress', "{'width': 0}").str, ' 16%|', 'width 0: no meter')
   local before = 0
   for _, p in ipairs(list) do
     for _, percent in ipairs({ 20, 60, 100 }) do
@@ -109,14 +115,24 @@ H.after_startup(function()
     'one at 100% counts as done, though it has yet to end'
   )
 
-  -- The highlight covers the meter only.
-  local d = drawn("{'hl': 'DiagnosticInfo'}")
-  H.eq(d.str, 'installing 3/3 ██████████ 100%|', 'the same text')
+  -- The highlight covers the component only.
+  local d = drawn('progress', "{'hl': 'DiagnosticInfo'}")
+  H.eq(d.str, '██████████ 100%|', 'the same text')
   local groups = vim.tbl_map(function(h)
     return { h.start, h.group }
   end, d.highlights)
-  H.eq(groups[2], { 15, 'DiagnosticInfo' }, 'hl starts at the meter')
-  H.eq(groups[3][2], groups[1][2], "then the bar's own is back")
+  local last_group = groups[#groups]
+  H.eq(
+    vim.list_contains(
+      vim.tbl_map(function(g)
+        return g[2]
+      end, groups),
+      'DiagnosticInfo'
+    ),
+    true,
+    'hl is on it'
+  )
+  H.eq({ last_group[1], last_group[2] ~= 'DiagnosticInfo' }, { #d.str - 1, true }, "then the bar's own is back")
 
   -- Kinds in order: what you wait for comes first.
   state.activity(alpha, 'checking')
@@ -128,6 +144,13 @@ H.after_startup(function()
   state.activity(alpha, nil)
   settle()
   H.eq(pep.progress(), nil, 'and nothing')
+
+  -- Options in setup() or pep.addon(), and what is left out.
+  pep.addon('components', { status = false, updates = { icon = 'new' }, clock = true })
+  H.eq(H.noted('there is no `clock`; there are status, progress, updates'), true, 'a name there is not')
+  c = assert(pep.components)
+  H.eq({ c.status, type(c.progress), type(c.updates) }, { nil, 'function', 'function' }, 'left out')
+  H.commit(dir, 'one')
 
   -- A check knows its total from the start, though it fetches a few at a time.
   local totals = {}
@@ -147,8 +170,22 @@ H.after_startup(function()
   settle()
   H.eq({ totals[1], totals[2] }, { 3, 3 }, 'the total of a check does not grow')
   H.eq(pep.progress(), nil, 'done checking')
+  H.eq(drawn('updates').str, 'new 1|', 'one has an update')
+  H.eq(drawn('updates', "{'icon': '+'}").str, '+ 1|', 'what you pass wins')
+  pep.addon('updates', false)
+  H.eq(drawn('updates').str, '|', 'nothing without the updates add-on')
+  pep.addon('components')
 
   -- An update that finds nothing new never gets a plugin, and still ends.
+  vim.cmd('Pep! update beta.nvim')
+  local moved
+  events.on('Updated', function()
+    moved = true
+  end)
+  H.wait(function()
+    return moved
+  end, 'the update of one', 15000)
+  settle()
   local seen, updated = {}, nil
   events.on('PackOp', function(op)
     seen = op.op == 'update' and pep.progress() or seen
@@ -162,14 +199,14 @@ H.after_startup(function()
   end, 'the update', 15000)
   H.eq(seen, { kind = 'updating', done = 0, total = 0, names = {} }, 'updating, with nothing new yet')
   settle()
-  H.eq(pep.status(), '', 'done updating')
+  H.eq(pep.components.status(), '', 'done updating')
 
   -- A name with a % in it is text, not a statusline item.
   local odd = vim.tbl_extend('force', {}, alpha, { name = 'odd%f' })
   state.plugins['odd%f'] = odd
   state.activity(odd, 'building')
   settle()
-  H.eq(drawn().str:match('^%S+ (.*)$'), 'building odd%f|', '% is escaped')
+  H.eq(drawn('status').str:match('^%S+ (.*)$'), 'building odd%f|', '% is escaped')
   state.activity(odd, nil)
   state.plugins['odd%f'] = nil
 end)

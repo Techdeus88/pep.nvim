@@ -48,14 +48,18 @@ H.after_startup(function()
     end,
     vim.tbl_filter(function(hit)
       -- One in several files names its own.
-      return not vim.startswith(hit, 'addons/ui/')
+      return not vim.startswith(hit, 'addons/ui/') and not vim.startswith(hit, 'addons/components/')
     end, find('pep%.addons', true))
   )
   H.eq(homes, { 'addon.lua' }, 'nothing else names an add-on')
-  for _, hit in ipairs(find('pep%.addons%.%a', true)) do
-    H.eq(vim.startswith(hit, 'addons/ui/'), true, hit .. ' is in the add-on it names')
+  for _, own in ipairs({ 'ui', 'components' }) do
+    local function inside(hit)
+      return vim.startswith(hit, ('addons/%s/'):format(own))
+    end
+    H.eq(
+      vim.tbl_filter(inside, find('pep%.addons', true)),
+      find('pep%.addons%.' .. own, true),
+      own .. ' names only itself, and nothing else names it'
+    )
   end
-  H.eq(#vim.tbl_filter(function(hit)
-    return vim.startswith(hit, 'addons/ui/')
-  end, find('pep%.addons', true)), #find('pep%.addons%.ui', true), 'and the ui names only itself')
 end)
