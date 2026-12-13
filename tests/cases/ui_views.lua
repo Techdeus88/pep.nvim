@@ -94,8 +94,10 @@ H.after_startup(function()
     branch = '—',
     commit = H.sh({ 'git', 'rev-parse', 'HEAD' }, dir),
   }) do
-    shows(want)
-    H.eq((find(label .. ':') or ''):find(want, 1, true) ~= nil, true, label .. ' in ' .. text)
+    -- On its own row: git is still being asked for some.
+    H.wait(function()
+      return (find(label .. ':') or ''):find(want, 1, true) ~= nil
+    end, label .. ' in ' .. text)
   end
   H.eq(find('dir:'):find(vim.fn.fnamemodify(gamma.path, ':~'):sub(1, 40), 1, true) ~= nil, true, 'dir')
   H.eq(find('● Build') ~= nil and find('○ packadd (rtp)') ~= nil and find('○ Load (cmd)') ~= nil, true, 'tasks')

@@ -10,7 +10,22 @@ vim.api.nvim_list_uis = function()
   return { {} }
 end
 
-local progress = 0
+-- What was printed. H.notes will not do: it has every report too, printed or not.
+local notes, progress = {}, 0
+local notify = vim.notify
+---@diagnostic disable-next-line: duplicate-set-field
+vim.notify = function(msg, ...)
+  notes[#notes + 1] = msg
+  return notify(msg, ...)
+end
+H.unreport()
+---@param pattern string
+---@return boolean
+local function noted(pattern)
+  return vim.iter(notes):any(function(msg) ---@param msg string
+    return msg:find(pattern) ~= nil
+  end)
+end
 local echo = vim.api.nvim_echo
 ---@diagnostic disable-next-line: duplicate-set-field
 vim.api.nvim_echo = function(chunks, history, o)
@@ -43,7 +58,7 @@ pep.setup({ confirm = false, addons = { ui = true, messages = true }, specs = {}
 
 ---@param name string
 local function installs(name)
-  H.notes, progress = {}, 0
+  notes, progress = {}, 0
   pep.add({ { H.src(name), cmd = 'Never' .. name:sub(1, 3) } })
   H.wait(function()
     local p = H.plugin(name)
@@ -62,9 +77,9 @@ end
 H.after_startup(function()
   installs('gamma')
   H.eq(tabs() ~= nil, true, 'the drawer opened')
-  H.eq({ #H.notes, progress }, { 0, 0 }, 'and nothing was printed')
+  H.eq({ #notes, progress }, { 0, 0 }, 'and nothing was printed')
   H.eq(
-    vim.iter(pep.messages()):any(function(m)
+    vim.iter(pep.messages()):any(function(m) ---@param m pep.Message
       return m.msg:find('^installed') ~= nil
     end),
     true,
@@ -75,20 +90,20 @@ H.after_startup(function()
   H.wait(function()
     return (tabs() or ''):find('▲1', 1, true) ~= nil
   end, 'the warning on the Logs tab')
-  H.eq(#H.notes, 0, 'no notification for it')
+  H.eq(#notes, 0, 'no notification for it')
 
   close()
   events.report('now you see me', vim.log.levels.WARN)
   H.wait(function()
-    return H.noted('now you see me')
+    return noted('now you see me')
   end, 'a notification once it is closed')
-  H.eq(H.noted('look at this'), false, 'and none for what it had shown')
+  H.eq(noted('look at this'), false, 'and none for what it had shown')
 
   -- Without the messages add-on it is pep itself and vim.pack that keep quiet.
   pep.addon('messages', false)
   installs('opy')
   H.eq(tabs() ~= nil, true, 'the drawer opened again')
-  H.eq({ #H.notes, progress }, { 0, 0 }, 'and nothing was printed, without messages')
+  H.eq({ #notes, progress }, { 0, 0 }, 'and nothing was printed, without messages')
   close()
 
   -- In another tabpage you cannot see it.
@@ -104,5 +119,5 @@ H.after_startup(function()
   pep.addon('ui', false)
   H.eq(events.has_screen(), false, 'nothing is left of it with the ui off')
   installs('oncy')
-  H.eq(H.noted('^installed'), true, 'the ui off: you are told')
+  H.eq(noted('^pep: installed'), true, 'the ui off: you are told')
 end)
