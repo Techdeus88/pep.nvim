@@ -88,6 +88,7 @@ function M.open(me, enter)
   -- win = -1 splits the whole screen. Two rows to begin with: the bar needs one.
   local win = api.nvim_open_win(buf, enter, { split = 'below', win = -1, height = 2 })
   for name, value in pairs({
+    colorcolumn = '',
     cursorline = false,
     fillchars = 'eob: ',
     foldcolumn = '0',
@@ -410,6 +411,23 @@ function M.open(me, enter)
     return math.max(2, math.floor((vim.o.lines - vim.o.cmdheight) * ratio))
   end
 
+  --- Resize it, its bottom edge where it was. 'splitkeep' may move the cursor and scroll
+  --- the rows as it does: they stay as they were, or go to the top, as far as the cursor
+  --- stays in view.
+  ---@param height integer
+  ---@param top? boolean
+  local function resize(height, top)
+    api.nvim_win_call(win, function()
+      local view = vim.fn.winsaveview()
+      api.nvim_win_resize(win, -1, height, { anchor = 'bottom' })
+      if top and view.lnum < vim.fn.winheight(win) then
+        view.topline = 1
+      end
+      vim.fn.winrestview(view)
+    end)
+    draw_keys()
+  end
+
   --- The bottom edge stays put and the top one moves: that is what makes it slide.
   ---@param from integer
   ---@param to fun(): integer
@@ -426,7 +444,7 @@ function M.open(me, enter)
           t = math.min((vim.uv.hrtime() - start) / 1e6 / ms, 1)
           local eased = 1 - (1 - t) ^ 3
           local height = math.max(1, math.floor(from + (to() - from) * eased + 0.5))
-          api.nvim_win_resize(win, -1, height, { anchor = 'bottom' })
+          resize(height, not closing)
           if t < 1 then
             async.sleep(12)
           end
@@ -500,8 +518,9 @@ function M.open(me, enter)
       draw_cursor()
     end
   end)
-  on('WinScrolled', { pattern = tostring(win) }, function()
-    if alive() then
+  -- Its pattern is only the first window that changed, and the one above is before this one.
+  on('WinScrolled', {}, function()
+    if alive() and vim.v.event[tostring(win)] then
       draw_keys()
     end
   end)
@@ -510,7 +529,7 @@ function M.open(me, enter)
   end)
   on('VimResized', {}, function()
     if alive() and not closing then
-      api.nvim_win_resize(win, -1, full_height(), { anchor = 'bottom' })
+      resize(full_height())
       draw()
     end
   end)

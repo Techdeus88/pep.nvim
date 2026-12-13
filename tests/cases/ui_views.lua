@@ -135,7 +135,7 @@ H.after_startup(function()
   H.eq(tasks('gamma').Install, 'working', 'under way')
   gamma.activity = nil
 
-  -- The keys: below the bar where that is too narrow, and there as you scroll.
+  -- The keys: below the bar where that is too narrow (as you scroll: ui_keys.lua).
   H.eq(
     lines()[1]:find('^ <space> select  <enter> details  l load  u/U update  c/C check  d delete') ~= nil,
     true,
@@ -147,13 +147,6 @@ H.after_startup(function()
     return vim.api.nvim_win_get_height(0) == 29
   end, 'it to slide up')
   vim.wait(50)
-  vim.api.nvim_win_resize(0, -1, 6, {})
-  H.press('G')
-  vim.cmd.redraw()
-  vim.api.nvim_exec_autocmds('WinScrolled', { pattern = tostring(vim.api.nvim_get_current_win()) })
-  local ns = vim.api.nvim_get_namespaces()['pep.ui.keys']
-  local mark = vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, { details = true })[1]
-  H.eq(mark and mark[2] + 1, vim.fn.line('w0'), 'the keys are on the first line in view')
   vim.api.nvim_win_resize(0, -1, 40, {})
   vim.o.columns = 200
   vim.api.nvim_exec_autocmds('VimResized', {})
