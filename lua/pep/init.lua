@@ -39,7 +39,7 @@ local M = {}
 ---@field dev? string the folder `dev = true` plugins load from, each in a folder named like it
 ---@field self? boolean|table keep pep itself updated through vim.pack; a table pins it; default true
 ---@field module? boolean require() of a plugin's module loads the plugin; default true
----@field disable_runtime? string[] list of runtime plugins to disable; default {}
+---@field disable_runtime? string|string[] the runtime plugins to disable, or one of them
 ---@field addons? boolean|table<string, pep.AddonValue> by name: false leaves one out, a table gives it options, a
 ---module name or a function puts yours in its place; `false` for all: pep alone. Default: pep's own, all on
 ---@field debug? boolean log every step pep takes to the session's log file (:Pep log); default false
@@ -93,9 +93,9 @@ local option_types = {
   module = { 'boolean' },
   debug = { 'boolean' },
   addons = { 'table', 'boolean' },
-  self = { 'boolean' },
+  self = { 'boolean', 'table' },
   defer = { 'boolean', 'function' },
-  dev = { 'string', nil },
+  dev = { 'string' },
   disable_runtime = { 'table', 'string' },
   specs = { 'table', 'string' },
   start_time = { 'number' },
@@ -104,6 +104,10 @@ local option_types = {
 ---@type { plugins: pep.Plugin[], confirm?: boolean, done?: boolean }? the batch waiting for the UI;
 --- an add() meanwhile joins it
 local deferred
+-- Held from deciding what a batch installs until that is on disk. An add() while the batch
+-- that waited for the UI installs would make vim.pack's first call a second time, and clone
+-- what the first one is cloning: it waits here, and finds that batch in place.
+local installing = async.semaphore(1)
 
 ---@class pep.BaseStats
 ---@field startup_ms number
@@ -221,8 +225,9 @@ M.runtime_off = {}
 --- by file name. They have no common switch to turn them off, so for startup's own
 --- pass a SourceCmd autocmd stands in for each of those files and sources only the
 --- others. After startup it is gone: :runtime and :source work as usual.
----@param names string[]
-local function disable_runtime(names)
+---@param given string|string[]
+local function disable_runtime(given)
+  local names = type(given) == 'table' and given or { given } ---@type string[]
   if #names == 0 then
     return
   end
@@ -668,7 +673,8 @@ end
 ---@param respecced? pep.Plugin[]
 ---@return vim.async.Task now the session's start; ends with how many plugins it installed
 ---@return vim.async.Task? first the batch that waits for the UI, when one does; ends likewise
-local function activate(added, confirm, respecced)
+---@return boolean? passed_on the task `now` lets go of `installing`, once its batch is in
+local function plan(added, confirm, respecced)
   log.debug('activate', 'added %s; respecced %s', added, respecced or {})
   modules.set((M.opts or M.default_opts).module ~= false)
   local install, off = {}, {}
@@ -729,11 +735,18 @@ local function activate(added, confirm, respecced)
         async.entered(M.ui_coming())
         -- After the UI has drawn once.
         async.tick()
-        local d = deferred --[[@as table]]
-        deferred = nil
-        log.debug('first start', 'UI up: install %s', d.plugins)
-        local installed = install_all(d.plugins, ask_install(d.plugins, d.confirm), true, theme_lead())
-        handler.held = false
+        local d ---@type table
+        local installed = 0
+        installing:with(
+          ---@async
+          function()
+            d = deferred --[[@as table]]
+            deferred = nil
+            log.debug('first start', 'UI up: install %s', d.plugins)
+            installed = install_all(d.plugins, ask_install(d.plugins, d.confirm), true, theme_lead())
+            handler.held = false
+          end
+        )
         start(d.plugins)
         log.debug('first start', 'done: %d plugins installed', installed)
         if d.done then
@@ -748,25 +761,53 @@ local function activate(added, confirm, respecced)
     'pep start',
     ---@async
     function()
-      keep.seed()
-      local installed = 0
-      if #wait > 0 then
-        -- On disk, but in a batch that waits: your colors need not.
-        start_theme()
-      end
-      if #now > 0 then
-        installed = install_all(now, ask_install(now, confirm))
-      elseif #install == 0 and next(keep.kept) and not disk.idle() then
-        -- None of yours to add: pep and its extensions still go to vim.pack.
-        log.debug('activate', 'nothing of yours to add: pep itself to vim.pack')
-        disk.add({})
+      local ok, installed = pcall(
+        ---@async
+        function()
+          keep.seed()
+          if #wait > 0 then
+            -- On disk, but in a batch that waits: your colors need not.
+            start_theme()
+          end
+          if #now > 0 then
+            return install_all(now, ask_install(now, confirm))
+          elseif #install == 0 and next(keep.kept) and not disk.idle() then
+            -- None of yours to add: pep and its extensions still go to vim.pack.
+            log.debug('activate', 'nothing of yours to add: pep itself to vim.pack')
+            disk.add({})
+          end
+          return 0
+        end
+      )
+      installing:release()
+      if not ok then
+        error(installed, 0)
       end
       start(now, respecced)
       log.debug('activate', 'started: %d plugins installed', installed)
       return installed
     end
   )
-  return task, first
+  return task, first, true
+end
+
+--- plan(), once no other batch installs.
+---@async
+---@param added pep.Plugin[]
+---@param confirm? boolean
+---@param respecced? pep.Plugin[]
+---@return vim.async.Task now
+---@return vim.async.Task? first
+local function activate(added, confirm, respecced)
+  installing:acquire()
+  local ok, now, first, passed_on = pcall(plan, added, confirm, respecced)
+  if not (ok and passed_on) then
+    installing:release()
+  end
+  if not ok then
+    error(now, 0)
+  end
+  return now, first
 end
 
 ---@type vim.async.Task? the last registration started: setup() or an add()
@@ -793,10 +834,12 @@ local function register(name, read, after)
       in_turn:acquire()
       log.debug('register', '%s: reading specs', name)
       do
+        local read_all = false
         local ok, err = pcall(
           ---@async
           function()
             local added, respecced = read()
+            read_all = true
             log.debug('register', '%s: %d added, %d respecced; checking the graph', name, #added, #(respecced or {}))
             theme.pick()
             require('pep.graph').check(events.report)
@@ -811,6 +854,10 @@ local function register(name, read, after)
         log.debug('register', '%s: %s', name, ok and 'done' or ('failed: ' .. tostring(err)))
         modules.registering = modules.registering - 1
         in_turn:release()
+        if not read_all then
+          -- None of its specs has a record: a clean must not take them for dropped.
+          spec.broke(name .. '()')
+        end
         if not ok and err ~= 'closed' then
           events.report(('%s(): %s'):format(name, err), levels.ERROR)
         end
@@ -826,7 +873,13 @@ function M.setup(opts)
     vim.notify_once('pep.nvim has already been set up', levels.WARN)
     return
   end
-  M.opts = vim.tbl_deep_extend('force', M.default_opts, type(opts) == 'table' and opts or {})
+  opts = type(opts) == 'table' and opts or {}
+  M.opts = vim.tbl_deep_extend('force', M.default_opts, opts)
+  -- Yours in place of the default, never merged with it: an empty list, or one with a key
+  -- beside its items, would get the default `import` as well, and read lua/plugins too.
+  if opts.specs ~= nil then
+    M.opts.specs = opts.specs
+  end
   if M.opts.debug == true then
     log.debug_on = true
   end
@@ -930,6 +983,9 @@ function M.install()
     'install',
     ---@async
     function()
+      -- A batch under way installs some of them.
+      installing:acquire()
+      installing:release()
       local failed, deleted = {}, {}
       for _, p in ipairs(state.list) do
         if p.state == 'failed' and p.failed_in == 'install' then
@@ -945,7 +1001,12 @@ function M.install()
       end
       -- Its files only: the record is pending or loaded, and stays that way.
       if #deleted > 0 then
-        install_all(deleted, false)
+        installing:with(
+          ---@async
+          function()
+            install_all(deleted, false)
+          end
+        )
       end
       for _, p in ipairs(failed) do
         p.err, p.failed_in = nil, nil

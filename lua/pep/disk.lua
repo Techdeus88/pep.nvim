@@ -35,6 +35,8 @@ local held
 -- installs them at the commits it records. Until vim.pack installs one.
 ---@type table<string, table>
 local pins = {}
+-- One first call: an add() that comes while it is made waits, and is then one like any other.
+local first_call = async.semaphore(1)
 
 --- Where a plugin is, or will be once installed.
 ---@param p pep.Plugin
@@ -229,7 +231,7 @@ local function call(op, names, fn, ...)
   if op ~= 'add' and not synced then
     log.debug('disk', '%s refused: vim.pack is not set up yet', op)
     return false,
-      held and 'plugins are still installing: try again once they are in'
+      (held or adding) and 'plugins are still installing: try again once they are in'
         or 'vim.pack is not set up yet: pep has not added plugins this session'
   end
   if events.has('PackOpPre') then
@@ -596,16 +598,13 @@ local function first_clones(specs, confirm, each, lead)
   return kept_specs, res.failed, false
 end
 
---- Hand plugins to vim.pack: it installs what is missing and tracks them all. Nothing is
---- loaded: vim.pack only tells pep where each one is. The first call also hands over pep
---- and its extensions, and installs what the lockfile lists.
 ---@async
 ---@param plugins pep.Plugin[]
----@param confirm? boolean|'no' ask before installing, vim.pack's prompt; 'no': answered, with no
----@param release? boolean the batch hold() kept the first call for: each is reported as it installs
----@param lead? pep.Lead which of them to install first, when pep clones them
----@return pep.Plugin[] failed not on disk afterwards
-function M.add(plugins, confirm, release, lead)
+---@param confirm? boolean|'no'
+---@param release? boolean
+---@param lead? pep.Lead
+---@return pep.Plugin[] failed
+local function add(plugins, confirm, release, lead)
   -- Only vim.pack's own fields: it deep-copies every spec, and `data` holds functions.
   local specs, names = {}, {}
   for _, p in ipairs(plugins) do
@@ -745,6 +744,27 @@ function M.add(plugins, confirm, release, lead)
     build.start(p, { when_ui = true })
   end
   return failed
+end
+
+--- Hand plugins to vim.pack: it installs what is missing and tracks them all. Nothing is
+--- loaded: vim.pack only tells pep where each one is. The first call also hands over pep
+--- and its extensions, and installs what the lockfile lists.
+---@async
+---@param plugins pep.Plugin[]
+---@param confirm? boolean|'no' ask before installing, vim.pack's prompt; 'no': answered, with no
+---@param release? boolean the batch hold() kept the first call for: each is reported as it installs
+---@param lead? pep.Lead which of them to install first, when pep clones them
+---@return pep.Plugin[] failed not on disk afterwards
+function M.add(plugins, confirm, release, lead)
+  if synced then
+    return add(plugins, confirm, release, lead)
+  end
+  return first_call:with(
+    ---@async
+    function()
+      return add(plugins, confirm, release, lead)
+    end
+  )
 end
 
 -- update --------------------------------------------------------------------
@@ -1001,9 +1021,16 @@ end
 ---@field rev? string
 
 --- Plugins vim.pack has on disk that no spec of this session names: what a clean deletes.
+--- None while a spec file is broken: it may name them, and nobody can tell which.
 ---@async
 ---@return pep.Orphan[]
+---@return string[] broken the spec files that are
 function M.orphans()
+  local broken = vim.list_slice(require('pep.spec').broken)
+  if #broken > 0 then
+    log.debug('disk', 'orphans: not told, broken: %s', broken)
+    return {}, broken
+  end
   local ok, list = M.get(nil, { info = false })
   local res = {}
   for _, d in ipairs(ok and type(list) == 'table' and list or {}) do
@@ -1018,7 +1045,7 @@ function M.orphans()
       return o.name
     end, res)
   )
-  return res
+  return res, {}
 end
 
 -- rev -----------------------------------------------------------------------

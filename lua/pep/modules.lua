@@ -60,7 +60,7 @@ local function tops_of(p)
     end
     -- `neo-tree.lua` beside `neo-tree/` is one module, not two.
     local top = kind == 'file' and entry:match('^(.+)%.%w+$') or entry
-    if not seen[top] then
+    if top and not seen[top] then
       seen[top] = true
       res[#res + 1] = top
     end

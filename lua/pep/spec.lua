@@ -9,7 +9,8 @@ local state = require('pep.state')
 local log = require('pep.log')
 ---@class pep.Key: vim.keymap.set.Opts
 ---@field [1] string lhs
----@field [2]? string|function rhs; omitted when the plugin maps lhs itself
+---@field [2]? string|function|false rhs; omitted when the plugin maps lhs itself; false: an earlier
+---spec's key is dropped, in these modes
 ---@field mode? string|string[] default 'n'
 
 ---@class pep.Data
@@ -71,8 +72,17 @@ M.fields = {
 ---@type table<string, true>
 M.triggers = { event = true, ft = true, cmd = true, keys = true }
 
----@type string[] spec files that failed to load this session: their plugins look like strays on disk
+---@type string[] spec files that failed to load, or have a spec that names no plugin: their
+--- plugins look like strays on disk, so nothing is cleaned while there is one
 M.broken = {}
+
+--- Note a spec file as broken, until it is read again.
+---@param file string
+function M.broke(file)
+  if not vim.list_contains(M.broken, file) then
+    M.broken[#M.broken + 1] = file
+  end
+end
 
 for k in pairs(M.triggers) do
   M.fields[k] = true
@@ -279,6 +289,62 @@ local function only_mappings(data)
   return true
 end
 
+---@param v any
+---@return any[]
+local function listed(v)
+  return type(v) == 'table' and v or { v }
+end
+
+--- `keys` without those a later `{ lhs, false }` drops, and without these. It drops a key in
+--- its own modes, 'n' by default; with `ft`, only for those filetypes.
+---@param keys any
+---@return any
+local function live_keys(keys)
+  local function drops(k)
+    return type(k) == 'table' and type(k[1]) == 'string' and k[2] == false
+  end
+  if type(keys) ~= 'table' or not vim.iter(keys):any(drops) then
+    return keys
+  end
+  --- What is left of a list.
+  ---@param from any
+  ---@param gone any
+  ---@return any[]
+  local function less(from, gone)
+    return vim.tbl_filter(function(x)
+      return not vim.list_contains(listed(gone), x)
+    end, listed(from))
+  end
+  local out = {}
+  for _, k in ipairs(keys) do
+    if not drops(k) then
+      out[#out + 1] = k
+    else
+      local lhs, kept = vim.keycode(k[1]), {}
+      for _, x in ipairs(out) do
+        local old = type(x) == 'table' and x or { x }
+        if type(old[1]) ~= 'string' or vim.keycode(old[1]) ~= lhs or (k.ft and not old.ft) then
+          kept[#kept + 1] = x
+        else
+          local modes, hit = old.mode or 'n', k.mode or 'n'
+          -- Its other modes stay whole; in these, only the filetypes left.
+          local rest = less(modes, hit)
+          if #rest > 0 then
+            kept[#kept + 1] = vim.tbl_extend('force', old, { mode = rest })
+          end
+          local fts = k.ft and less(old.ft, k.ft) or {}
+          local both = less(modes, rest)
+          if #fts > 0 and #both > 0 then
+            kept[#kept + 1] = vim.tbl_extend('force', old, { mode = both, ft = fts })
+          end
+        end
+      end
+      out = kept
+    end
+  end
+  return out
+end
+
 --- Work out `load` from the spec, and `when`, what it means this session.
 ---@param data pep.Data
 ---@param dep_only boolean
@@ -299,6 +365,7 @@ local function resolve_load(data, dep_only, notes)
     end, data.event --[[@as string[] ]])
     very_lazy = #data.event < n
   end
+  data.keys = live_keys(data.keys)
   local triggered = has_trigger(data)
   local load = data.load
   if load ~= nil and not loads[load] then
@@ -403,6 +470,10 @@ end
 ---@param new any
 ---@return any
 local function merged_opts(old, new)
+  -- A spec without opts has no say: an `opts = false` before it holds.
+  if new == nil then
+    return old
+  end
   -- `opts = false` drops what came before it, and adds nothing to what comes after.
   if new == false or old == false then
     return new
@@ -411,10 +482,10 @@ local function merged_opts(old, new)
     if type(old) == 'table' and type(new) == 'table' then
       return vim.tbl_deep_extend('force', old, new)
     end
-    return new == nil and old or new
+    return new
   end
-  if old == nil or new == nil then
-    return old or new
+  if old == nil then
+    return new
   end
   local parts = vim.list_extend(vim.list_slice(opts_parts[old] or { old }), opts_parts[new] or { new })
   local function combined(p, given)
@@ -438,9 +509,6 @@ end
 ---@param new any
 ---@return any
 local function merged_list(old, new)
-  local function listed(v)
-    return type(v) == 'table' and v or { v }
-  end
   local function plain(v)
     return type(v) == 'string' or type(v) == 'table'
   end
@@ -537,6 +605,7 @@ end
 local function make(e, dep_of, batch)
   local spec, notes = M.normalize(e.spec)
   if not spec then
+    M.broke(e.origin.file)
     events.report(('%s: a spec without `src`'):format(e.origin.file), vim.log.levels.ERROR)
     return
   end
@@ -544,6 +613,7 @@ local function make(e, dep_of, batch)
   local name = M.name(spec)
   -- The name is a folder under vim.pack's: '.' or '..' would be that folder or its parent.
   if name == '' or name == '.' or name == '..' or name:find('[/\\]') then
+    M.broke(e.origin.file)
     local msg = '%s: `%s` is no plugin name (from `%s`)'
     events.report(msg:format(e.origin.file, name, spec.src), vim.log.levels.ERROR)
     return
@@ -783,6 +853,9 @@ function M.collect(roots, origin)
       local list = files(root)
       local texts = require('pep.async').read_all(list)
       for i, file in ipairs(list) do
+        M.broken = vim.tbl_filter(function(f)
+          return f ~= file
+        end, M.broken)
         -- Read and loaded, not required: package.loaded never holds a stale copy when
         -- the specs are read again.
         local chunk, err
@@ -802,7 +875,7 @@ function M.collect(roots, origin)
           sources[#sources + 1] = { file = file }
         else
           log.debug('spec', '%s: broken: %s', file, tostring(res))
-          M.broken[#M.broken + 1] = file
+          M.broke(file)
           events.report(tostring(res), vim.log.levels.ERROR)
         end
       end

@@ -108,11 +108,15 @@ function subs.status()
       for _, d in ipairs(list) do
         active = active + (d.active and 1 or 0)
       end
+      local strays, broken = disk.orphans()
       local orphans = vim.tbl_map(function(o)
         return o.name
-      end, disk.orphans())
+      end, strays)
       local ms = (vim.uv.hrtime() - start) / 1e6
       events.report(require('pep.ops').summary('get', { total = #list, active = active, orphans = orphans, ms = ms }))
+      if #broken > 0 then
+        events.report(('spec files that are broken: %s'):format(table.concat(broken, ', ')), levels.WARN)
+      end
     end
   )
 end
@@ -140,14 +144,21 @@ function subs.update(args, bang)
   )
 end
 
---- Delete what no spec names any more, after a yes unless `bang`.
+--- Delete what no spec names any more, after a yes unless `bang`. Nothing while a spec
+--- file is broken.
 ---@async
 ---@param bang boolean
 local function clean(bang)
   local disk = require('pep.disk')
+  local orphans, broken = disk.orphans()
+  if #broken > 0 then
+    -- Not with ! either: what a broken file names looks dropped, and is not.
+    local msg = 'clean: nothing deleted, as plugins of a broken spec file look like strays. Mend it first: %s'
+    return events.report(msg:format(table.concat(broken, ', ')), levels.WARN)
+  end
   local names = vim.tbl_map(function(o)
     return o.name
-  end, disk.orphans())
+  end, orphans)
   if #names == 0 then
     return events.report('nothing to clean')
   end

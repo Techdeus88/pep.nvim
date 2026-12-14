@@ -144,16 +144,26 @@ local function pattern_matches(pattern, match)
   return vim.fn.match(match, re) >= 0 or not pattern:find('/') and vim.fn.match(vim.fs.basename(match), re) >= 0
 end
 
---- Run `fn` in a buffer, or where the cursor is when the buffer is gone: something
---- else on the event deleted it, a dashboard on VimEnter say.
+--- Run `fn` in a buffer, and return what it does. Where the cursor is when the buffer is
+--- gone: something else on the event deleted it, a dashboard on VimEnter say. And as it is
+--- in the current one: nvim_buf_call() would put that back if `fn` shows another, as a
+--- dashboard or a file tree does.
 ---@param buf integer
----@param fn fun()
+---@param fn fun(): any
+---@return any
 local function in_buf(buf, fn)
-  if api.nvim_buf_is_valid(buf) then
-    api.nvim_buf_call(buf, fn)
-  else
-    fn()
+  if buf ~= api.nvim_get_current_buf() and api.nvim_buf_is_valid(buf) then
+    return api.nvim_buf_call(buf, fn)
   end
+  return fn()
+end
+
+--- Whether an event is about its buffer: with that gone, there is nothing left to handle,
+--- and the buffer you are in is another file. VimEnter or User only happen in one.
+---@param event string
+---@return boolean
+local function about_buffer(event)
+  return event:find('^Buf') ~= nil or event:find('^File') ~= nil or event:find('^Lsp') ~= nil or event == 'Syntax'
 end
 
 --- Run only the autocmds that appeared since `seen`, so no other handler of the
@@ -164,9 +174,17 @@ end
 local function replay_event(event, args, seen)
   local ran = {}
   if not api.nvim_buf_is_valid(args.buf) then
+    if about_buffer(event) then
+      log.debug('handler', 'replay %s: its buffer %d is gone', event, args.buf)
+      return
+    end
     args = vim.tbl_extend('force', args, { buf = api.nvim_get_current_buf() })
   end
   for _, au in ipairs(api.nvim_get_autocmds({ event = event })) do
+    if about_buffer(event) and not api.nvim_buf_is_valid(args.buf) then
+      -- One of them deleted it.
+      return
+    end
     local applies = au.buflocal and (au.buf or au['buffer']) == args.buf
       or not au.buflocal and pattern_matches(au.pattern, args.match or '')
     if applies and not seen.keys[autocmd_key(au)] then
@@ -187,7 +205,10 @@ local function replay_event(event, args, seen)
       elseif type(au.callback) == 'function' then
         -- Called directly, so what Neovim does after a callback is up to us: delete
         -- a `once` autocmd, or one whose callback returns true.
-        local ok, res = pcall(au.callback, vim.tbl_extend('force', args, { id = au.id, group = au.group }))
+        local given = vim.tbl_extend('force', args, { id = au.id, group = au.group })
+        local ok, res = pcall(in_buf, args.buf, function()
+          return au.callback(given)
+        end)
         if not ok then
           events.report(('replaying %s: %s'):format(event, res), vim.log.levels.ERROR)
         end
