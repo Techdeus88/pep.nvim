@@ -1,6 +1,6 @@
 -- How far git has got with a plugin, from what it prints with --progress: the percent
 -- and meter on the plugin's row while it installs, is checked or updates. vim.pack runs
--- git quietly, so while it installs or updates, watch() gives its clone and checkout
+-- git quietly, so while it installs or updates, watch() gives its clone, fetch and checkout
 -- --progress, and keeps those lines from vim.pack, which would warn with them. A check
 -- runs its own fetch, through reader().
 
@@ -34,7 +34,7 @@ local files_start = 45
 ---@alias pep.progress.Scale 'clone'|'files'|'checkout'|'fetch'
 
 -- Disk work whose row shows how far it is.
-M.metered = { installing = true, checking = true, updating = true }
+M.metered = { installing = true, checking = true, updating = true, getting = true }
 
 --- One record git printed, as the share of the plugin's work it says is done.
 ---@param record string
@@ -106,13 +106,13 @@ function M.reader(p, scale)
 end
 
 --- What vim.pack runs, made to report: the plugin it is for and the command with
---- --progress. A clone also loses --quiet, which hides the download; a checkout keeps
---- it, which hides git's advice.
+--- --progress. A clone and a fetch also lose --quiet, which hides the download; a checkout
+--- keeps it, which hides git's advice.
 ---@param cmd string[]
 ---@param opts? table
 ---@return pep.Plugin? p
 ---@return string[]? cmd
----@return string? sub clone, checkout or submodule
+---@return string? sub clone, fetch, checkout or submodule
 local function reporting(cmd, opts)
   if type(cmd) ~= 'table' or cmd[1] ~= 'git' then
     return
@@ -122,7 +122,9 @@ local function reporting(cmd, opts)
     i = i + (cmd[i] == '-c' and 2 or 1)
   end
   local sub = cmd[i]
-  local path = sub == 'clone' and cmd[#cmd] or (sub == 'checkout' or sub == 'submodule') and opts and opts.cwd
+  -- A fetch that has a reader is a check's own.
+  local inside = sub == 'checkout' or sub == 'submodule' or sub == 'fetch' and not (opts and opts.stderr)
+  local path = sub == 'clone' and cmd[#cmd] or inside and opts and opts.cwd
   local p = path and state.plugins[vim.fs.basename(path)]
   if not p then
     return
@@ -132,7 +134,7 @@ local function reporting(cmd, opts)
   end
   local out = vim.list_slice(cmd)
   for j = i + 1, #out do
-    if sub == 'clone' and out[j] == '--quiet' then
+    if (sub == 'clone' or sub == 'fetch') and out[j] == '--quiet' then
       out[j] = '--progress'
       return p, out, sub
     end
@@ -141,8 +143,9 @@ local function reporting(cmd, opts)
   return p, out, sub
 end
 
---- While vim.pack installs or updates: each clone and checkout it runs reports how far
---- it is on its plugin's row. A checkout that ends well is that plugin's last step.
+--- While vim.pack installs or updates: each clone, fetch and checkout it runs reports how
+--- far it is on its plugin's row. A checkout that ends well is that plugin's last step. An
+--- update fetches every repo before it says which it moves: until then they are `checking`.
 ---@param ended? fun(p: pep.Plugin, ms?: number, err?: string) called as each install ends, right
 ---in git's callback: with how long it took, or what git said of the step that failed
 ---@return fun() restore
@@ -174,6 +177,11 @@ function M.watch(ended)
       end)
     end
     local scale = sub
+    local checks = sub == 'fetch' and p.activity == nil and not vim.in_fast_event()
+    if checks then
+      p.got = nil
+      state.activity(p, 'checking')
+    end
     if sub == 'checkout' and p.activity == 'installing' then
       scale = 'files'
       M.set(p, files_start)
@@ -186,6 +194,13 @@ function M.watch(ended)
         M.set(p, 100)
       end
       step(p, sub, out)
+      if checks then
+        vim.schedule(function()
+          if p.activity == 'checking' then
+            state.activity(p, nil)
+          end
+        end)
+      end
       on_exit(out)
     end)
   end

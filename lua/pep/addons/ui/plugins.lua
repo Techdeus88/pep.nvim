@@ -2,7 +2,7 @@
 --   ● hlchunk.nvim fe5b1c2 ↯ event BufReadPost BufNewFile → 7.7ms ━━━━───
 -- its state as an icon, name, commit, what loads it (what did is underlined), and how long
 -- that took beside the slowest. While pep works on it a word says with what, and the last two
--- how far that is.
+-- how far that is: always a bar, and a percent where that is known.
 --
 -- Open, its details hang below it: what pep does with it step by step, and where it is from.
 
@@ -258,6 +258,32 @@ function M.ms(n)
   return n >= 1000 and ('%.2fs'):format(n / 1000) or ('%.1fms'):format(n)
 end
 
+--- How far what pep does with it is, as a percent. Nil where nothing tells.
+---@param p pep.Plugin
+---@return integer?
+function M.far(p)
+  if p.activity then
+    -- vim.pack marks all it will install at once, and most then wait their turn.
+    return p.percent or p.activity == 'installing' and 0 or nil
+  end
+  -- It loads: its dependencies, then packadd, what it loads with, after.
+  local done, total = 0, 0
+  for _, name in ipairs(p.deps or {}) do
+    local d = require('pep').plugin(name)
+    total = total + 1
+    done = done + (d and d.state == 'loaded' and 1 or 0)
+  end
+  local from ---@type integer?
+  for i, t in ipairs(M.tasks(p)) do
+    from = from or t.name:find('^packadd') and i or nil
+    if from then
+      total = total + 1
+      done = done + (t.how == 'done' and 1 or 0)
+    end
+  end
+  return math.floor(100 * done / total)
+end
+
 -- Details -----------------------------------------------------------------------
 
 ---@alias pep.ui.Task { name: string, how: 'default'|'working'|'done'|'failed', ms?: number }
@@ -403,6 +429,14 @@ local function details(p, ctx)
   field('tag', at and table.concat(at.tags, ', ') or '…', 'PepUpdate')
   field('branch', at == nil and '…' or at and at.branch, 'PepLater')
   field('commit', p.path and not p.deleted and disk.rev(p) or nil, 'PepCommit')
+  -- What a get told.
+  local got = p.got
+  if got then
+    local to = got.rev_to
+    field('target', to and (to == got.rev and 'up to date' or to), to ~= got.rev and 'PepUpdate' or nil)
+    field('branches', got.branches and table.concat(got.branches, ', '), 'PepLater')
+    field('tags', got.tags and table.concat(got.tags, ', '), 'PepUpdate')
+  end
   return rows
 end
 
@@ -481,7 +515,8 @@ function M.rows(ctx)
     local icon, word, hl = M.status(p)
     -- The icon says it, but for these: the spinner turns for all pep does, and a deleted
     -- plugin's row is otherwise as it was.
-    local said = (p.activity or word == 'deleted') and word .. ' ' or ''
+    local busy = p.activity ~= nil or p.state == 'loading'
+    local said = (busy or word == 'deleted') and word .. ' ' or ''
     local open = ctx.open[p.name] == true
     ---@type pep.Row
     local row = {
@@ -501,19 +536,18 @@ function M.rows(ctx)
       row[#row + 1] = { ' ' }
     end
 
-    local text, share, color ---@type string?, number?, string
-    if p.activity then
-      text, share, color = p.percent and ('%d%%'):format(p.percent), (p.percent or 0) / 100, 'PepBusy'
-    elseif p.state == 'loaded' and p.load_ms then
-      text, color = M.ms(p.load_ms), speed(p.load_ms)
-      share = slowest > 0 and p.load_ms / slowest or 0
-    end
     local took = {}
-    if text then
-      took = { { ' → ', 'PepText' }, { text, color } }
+    if busy then
+      -- Its bar stays in a narrow window too.
+      local far, n = M.far(p), math.max(bar_cells, 8)
+      took = { { ' → ', 'PepText' }, { far and ('%d%% '):format(far) or '', 'PepBusy' } }
+      vim.list_extend(took, far and cells.bar(far / 100, n, 'PepBusy') or cells.sweep(n, 'PepBusy'))
+    elseif p.state == 'loaded' and p.load_ms then
+      local color = speed(p.load_ms)
+      took = { { ' → ', 'PepText' }, { M.ms(p.load_ms), color } }
       if bar_cells > 0 then
         took[#took + 1] = { ' ' }
-        vim.list_extend(took, cells.bar(share or 0, bar_cells, color))
+        vim.list_extend(took, cells.bar(slowest > 0 and p.load_ms / slowest or 0, bar_cells, color))
       end
     end
 

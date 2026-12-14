@@ -47,6 +47,8 @@ local function check_one(p)
   if metered then
     state.activity(p, 'checking')
   end
+  -- What a get told is from before this fetch.
+  p.got = nil
   local read, said = progress.reader(p, 'fetch')
   local ok, r = pcall(
     async.with_repos,

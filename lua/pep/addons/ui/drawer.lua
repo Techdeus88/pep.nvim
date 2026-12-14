@@ -11,7 +11,8 @@
 --   <Space>          select it, or deselect it; in visual mode, all of those
 --   a                select all, or none               <Esc>  select none
 --   l  load    u  update    c  check for updates    d  delete, after a yes
---   U  update every plugin    C  check every plugin
+--   i  get its info from vim.pack: branches, tags, where an update goes (in its details)
+--   U  update every plugin    C  check every plugin    I  get the info of every plugin
 --
 -- Its filetype is `pep`, for keys and options of your own.
 --
@@ -206,6 +207,7 @@ function M.open(me, enter)
       { 'l', 'load' },
       { 'u/U', 'update' },
       { 'c/C', 'check' },
+      { 'i/I', 'get' },
       { 'd', 'delete' },
       { 'a', next(selected) and 'none' or 'all' },
       { 'tab', 'views' },
@@ -764,7 +766,7 @@ function M.open(me, enter)
     draw()
   end)
 
-  for lhs, sub in pairs({ c = 'check', l = 'load', u = 'update', d = 'del' }) do
+  for lhs, sub in pairs({ c = 'check', i = 'get', l = 'load', u = 'update', d = 'del' }) do
     map_rows(lhs, sub, function()
       local names = chosen()
       -- With no names these would be about every plugin.
@@ -777,7 +779,7 @@ function M.open(me, enter)
   end
 
   -- With no names they are about every plugin.
-  for lhs, sub in pairs({ C = 'check', U = 'update' }) do
+  for lhs, sub in pairs({ C = 'check', I = 'get', U = 'update' }) do
     map_rows(lhs, sub .. ' every plugin', function()
       require('pep.command').run({ sub }, false)
     end)

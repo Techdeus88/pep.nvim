@@ -4,6 +4,7 @@
 --   :Pep                  how many plugins are in each state
 --   :Pep update [name..]  update, with vim.pack's review tab; ! applies without it
 --   :Pep update pep       update pep itself
+--   :Pep get [name..]     all vim.pack.get() tells: branches, tags, where an update goes
 --   :Pep restore [name..] back to the commits the lockfile records; ! without asking
 --   :Pep sync             install what is missing, then clean
 --   :Pep clean            delete what no spec names any more; ! without asking
@@ -54,7 +55,7 @@ end
 
 -- Commands that hand vim.pack work: they return first, so the command line clears
 -- before vim.pack holds the editor.
-local heavy = { update = true, clean = true, restore = true, del = true, sync = true }
+local heavy = { update = true, get = true, clean = true, restore = true, del = true, sync = true }
 
 --- A subcommand's work, as a task; an error in it is reported, never raised at you.
 ---@param name string
@@ -138,6 +139,27 @@ function subs.update(args, bang)
       local ok, err = require('pep.disk').update(names, { force = bang or not require('pep').confirms() })
       if not ok then
         events.report(('update: %s'):format(err), levels.ERROR)
+      end
+    end
+  )
+end
+
+function subs.get(args)
+  run(
+    'get',
+    ---@async
+    function()
+      local named = #args > 0
+      local start = vim.uv.hrtime()
+      local list, unknown, err = require('pep.disk').info(named and args or nil)
+      if #unknown > 0 then
+        events.report(('vim.pack does not have: %s'):format(table.concat(unknown, ', ')), levels.WARN)
+      end
+      if err then
+        events.report(('get: %s'):format(err), levels.ERROR)
+      end
+      if list and #list > 0 then
+        events.report(require('pep.ops').got(list, (vim.uv.hrtime() - start) / 1e6, named))
       end
     end
   )
@@ -400,7 +422,7 @@ function M.complete(lead, line)
     if words[2] == 'update' then
       res[#res + 1] = 'pep'
     end
-  elseif words[2] == 'del' then
+  elseif words[2] == 'del' or words[2] == 'get' then
     -- What is on disk: your plugins, and those no spec names any more.
     local disk = require('pep.disk')
     local keep = package.loaded['pep.keep']

@@ -79,6 +79,23 @@ end
 
 local frames = { '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏' }
 
+--- A bar as M.bar() for work that does not say how far it is: a lit part that goes to and
+--- fro on it.
+---@param cells integer
+---@param hl string
+---@return { [1]: string, [2]: string? }[]
+function M.sweep(cells, hl)
+  local lit = math.min(cells, math.max(2, math.floor(cells / 4)))
+  local room = cells - lit
+  local at = room > 0 and math.floor(vim.uv.hrtime() / 8e7) % (2 * room) or 0
+  at = at > room and 2 * room - at or at
+  return {
+    { ('━'):rep(at), 'PepTrack' },
+    { ('━'):rep(lit), hl },
+    { ('━'):rep(room - at), 'PepTrack' },
+  }
+end
+
 --- A spinner as it is now.
 ---@return string
 function M.spinner()

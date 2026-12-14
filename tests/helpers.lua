@@ -138,7 +138,16 @@ end
 function H.row_name(line)
   -- An icon, a word while pep works on it, the name. The summary has numbers there.
   local rest = line:gsub('✓', ' '):match('^   %s*[\128-\255]+ (%S.*)$')
-  for _, word in ipairs({ 'installing', 'updating', 'building', 'deleting', 'checking', 'deleted' }) do
+  for _, word in ipairs({
+    'installing',
+    'updating',
+    'building',
+    'deleting',
+    'checking',
+    'getting',
+    'loading',
+    'deleted',
+  }) do
     rest = rest and rest:gsub('^' .. word .. ' ', '')
   end
   local name = rest and (rest .. ' '):match('^([%w_.-]+) ')

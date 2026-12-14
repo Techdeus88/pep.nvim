@@ -986,6 +986,32 @@ function M.install()
   return registering --[[@as vim.async.Task]]
 end
 
+--- All vim.pack.get() tells of one plugin, of several, or of every one it has, without
+--- holding the editor. Await the task it returns for the list: vim.pack's own, in the order
+--- you asked; each plugin's is also its record's `got`.
+---@param names? string|string[] default: every plugin vim.pack has
+---@param opts? { offline?: boolean } offline = false: fetch each first; default true
+---@return vim.async.Task<vim.pack.PlugData[]>
+function M.get(names, opts)
+  if type(names) == 'string' then
+    names = { names }
+  end
+  return async.spawn(
+    'pep get',
+    ---@async
+    function()
+      local list, unknown, err = require('pep.disk').info(names, opts)
+      if #unknown > 0 then
+        events.report(('get(): vim.pack does not have %s'):format(table.concat(unknown, ', ')), levels.WARN)
+      end
+      if err then
+        events.report(('get(): %s'):format(err), levels.ERROR)
+      end
+      return list or {}
+    end
+  )
+end
+
 --- Turn a plugin that `cond` turned off back on, for this session: it starts as it would
 --- have at startup, with the dependencies only it needs. One with `enabled = false` stays
 --- off. Takes its turn with setup() and add(), and returns a task, as install() does.

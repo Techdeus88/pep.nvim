@@ -16,7 +16,7 @@ M.startup_ms = nil
 
 ---@alias pep.Load 'now'|'later'|'now_if_args'|'later_if_args'|'trigger'
 ---@alias pep.When 'now'|'later'|'trigger'
----@alias pep.Activity 'installing'|'updating'|'deleting'|'building'|'checking'
+---@alias pep.Activity 'installing'|'updating'|'deleting'|'building'|'checking'|'getting'
 
 ---@class pep.Step
 ---@field ok boolean
@@ -42,6 +42,7 @@ M.startup_ms = nil
 ---@field origin? { file: string, index?: integer } where the spec was declared
 ---@field path? string set once vim.pack reports the plugin on disk
 ---@field rev? string checked-out commit, from vim.pack
+---@field got? vim.pack.PlugData what pep.get() was told of it last, until a fetch or an update changes that
 ---@field deleted? true deleted from disk this session; installs again on the next start
 ---@field state pep.State
 ---@field activity? pep.Activity

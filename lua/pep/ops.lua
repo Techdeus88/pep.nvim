@@ -109,4 +109,44 @@ function M.summary(op, d)
   return line
 end
 
+--- How a full get went, in one line. What an update would do is as of the last fetch.
+---   got 12 plugins · 2 have an update: a, b · could not read: c · in 0.4s
+---   got a: 80642ef → cdb70e5 · 2 branches · 5 tags · in 0.1s
+---@param list vim.pack.PlugData[]
+---@param ms number
+---@param named? boolean it was asked about plugins by name, so say which
+---@return string
+function M.got(list, ms, named)
+  local names, moves, unread = {}, {}, {}
+  for _, d in ipairs(list) do
+    local name = d.spec.name
+    names[#names + 1] = name
+    if not (d.branches and d.rev_to) then
+      unread[#unread + 1] = name
+    elseif d.rev_to ~= d.rev then
+      moves[#moves + 1] = name
+    end
+  end
+  local parts = {}
+  local d = list[1]
+  if named and #list == 1 and #unread == 0 then
+    local to = #moves == 1 and ' → ' .. d.rev_to:sub(1, 7) or ', up to date'
+    parts = {
+      ('got %s: %s%s'):format(names[1], d.rev:sub(1, 7), to),
+      #d.branches == 1 and '1 branch' or ('%d branches'):format(#d.branches),
+      M.count(#d.tags, 'tag'),
+    }
+  else
+    parts[1] = 'got ' .. (named and counted(#names, 'plugin', names) or M.count(#names, 'plugin'))
+    if #moves > 0 then
+      parts[#parts + 1] = ('%d %s an update: %s'):format(#moves, #moves == 1 and 'has' or 'have', M.list(moves))
+    end
+    if #unread > 0 then
+      parts[#parts + 1] = 'could not read: ' .. M.list(unread)
+    end
+  end
+  parts[#parts + 1] = ('in %.1fs'):format(ms / 1000)
+  return table.concat(parts, ' · ')
+end
+
 return M

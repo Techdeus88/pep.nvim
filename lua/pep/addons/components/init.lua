@@ -49,7 +49,7 @@ local interval = 100
 
 -- Shown first when there are several: what you most likely wait for.
 ---@type pep.Activity[]
-local order = { 'installing', 'updating', 'building', 'deleting', 'checking' }
+local order = { 'installing', 'updating', 'building', 'deleting', 'checking', 'getting' }
 
 local function redraw()
   -- An error in your statusline is Neovim's to report: it must not end the redraws.

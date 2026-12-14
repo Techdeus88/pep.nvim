@@ -137,7 +137,7 @@ H.after_startup(function()
 
   -- The keys: below the bar where that is too narrow (as you scroll: ui_keys.lua).
   H.eq(
-    lines()[1]:find('^ <space> select  <enter> details  l load  u/U update  c/C check  d delete') ~= nil,
+    lines()[1]:find('^ <space> select  <enter> details  l load  u/U update  c/C check  i/I get  d delete') ~= nil,
     true,
     'keys'
   )

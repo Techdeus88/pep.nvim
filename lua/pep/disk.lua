@@ -229,8 +229,7 @@ api.nvim_create_autocmd('FileType', {
 
 -- Calls ---------------------------------------------------------------------
 
---- A vim.pack call, framed by PackOpPre and PackOp, with git's progress on each row for
---- installs and updates.
+--- A vim.pack call, framed by PackOpPre and PackOp, with git's progress on each row.
 ---@async
 ---@param op 'add'|'update'|'del'|'get'
 ---@param names? string[]
@@ -248,7 +247,7 @@ local function call(op, names, fn, ...)
     events.emit('PackOpPre', { op = op, names = names })
   end
   local start = uv.hrtime()
-  local watch = op == 'add' or op == 'update'
+  local watch = op ~= 'del'
   local ok, res = async.pack(function(...)
     local release = listen()
     -- Its git commands report how far they are, on each plugin's row.
@@ -866,6 +865,19 @@ end
 
 -- del, get ------------------------------------------------------------------
 
+--- The record vim.pack's change is about. A clone left from before a plugin became
+--- local is not that plugin.
+---@param name string
+---@return pep.Plugin?
+local function record(name)
+  local p = state.plugins[name]
+  return p and not p.dir and p or nil
+end
+
+-- How long a delete or a get waits for a screen that shows it to be drawn, in ms: vim.pack
+-- holds Neovim from its first plugin to its last, so nothing is drawn meanwhile.
+local drawn = 50
+
 --- vim.pack.del through pep. vim.pack fires PackChangedPre for every plugin named but
 --- PackChanged only for those it deleted, so the rest stop "deleting" here.
 ---@async
@@ -884,6 +896,15 @@ function M.del(names, opts)
         names,
         ---@async
         function()
+          if synced and events.on_screen() then
+            for _, name in ipairs(names) do
+              local p = record(name)
+              if p and p.path then
+                state.activity(p, 'deleting')
+              end
+            end
+            async.sleep(drawn)
+          end
           return call('del', names, vim.pack.del, names, opts)
         end
       )
@@ -910,6 +931,88 @@ end
 ---@return boolean ok, vim.pack.PlugData[]|string result
 function M.get(names, opts)
   return call('get', names, vim.pack.get, names, opts)
+end
+
+-- vim.pack holds Neovim while it asks git, some 90 ms for this many plugins.
+local asks = 8
+
+--- All vim.pack.get has to tell of these plugins, or of every one it has: besides what it
+--- lists, their branches, tags and manifest, and where an update would take them. A few at
+--- a time, so the editor runs in between; each is `getting` until its own is in, which its
+--- record then keeps as `got`.
+---@async
+---@param names? string[]
+---@param opts? { offline?: boolean } offline = false: fetch each first; default true
+---@return vim.pack.PlugData[]? list in the order of `names`; nil: vim.pack could not say
+---@return string[] unknown those of `names` vim.pack does not have
+---@return string? err
+function M.info(names, opts)
+  local ok, have = M.get(nil, { info = false })
+  if not ok then
+    return nil, {}, tostring(have)
+  end
+  ---@cast have vim.pack.PlugData[]
+  local on_disk, all = {}, {} ---@type table<string, true>, string[]
+  for _, d in ipairs(have) do
+    on_disk[d.spec.name] = true
+    all[#all + 1] = d.spec.name
+  end
+  local known, unknown, seen = {}, {}, {} ---@type string[], string[], table<string, true>
+  for _, name in ipairs(names or all) do
+    if not seen[name] then
+      seen[name] = true
+      table.insert(on_disk[name] and known or unknown, name)
+    end
+  end
+
+  local marked = {} ---@type table<string, pep.Plugin>
+  for _, name in ipairs(known) do
+    local p = record(name)
+    if p and p.path and not p.activity then
+      marked[name] = p
+      state.activity(p, 'getting')
+    end
+  end
+  ---@param name string
+  local function over(name)
+    local p = marked[name]
+    if p and p.activity == 'getting' then
+      state.activity(p, nil)
+    end
+  end
+  if next(marked) and events.on_screen() then
+    async.sleep(drawn)
+  end
+
+  local list, err = {}, nil ---@type vim.pack.PlugData[], string?
+  for from = 1, #known, asks do
+    local these = vim.list_slice(known, from, math.min(from + asks - 1, #known))
+    local got, res = async.with_repos(
+      these,
+      ---@async
+      function()
+        return M.get(these, { offline = not (opts and opts.offline == false) })
+      end
+    )
+    if got then
+      for _, d in
+        ipairs(res --[[@as vim.pack.PlugData[] ]])
+      do
+        list[#list + 1] = d
+        local p = record(d.spec.name)
+        if p then
+          p.got = d
+        end
+      end
+    else
+      err = err or tostring(res)
+    end
+    for _, name in ipairs(these) do
+      over(name)
+    end
+    async.tick()
+  end
+  return list, unknown, err
 end
 
 --- Whether `path` is pep's own folder, links resolved: a clean never deletes it.
@@ -1007,15 +1110,6 @@ end
 
 -- The only PackChangedPre and PackChanged handlers --------------------------
 
---- The record vim.pack's change is about. A clone left from before a plugin became
---- local is not that plugin.
----@param name string
----@return pep.Plugin?
-local function record(name)
-  local p = state.plugins[name]
-  return p and not p.dir and p or nil
-end
-
 local activities = { install = 'installing', update = 'updating', delete = 'deleting' }
 
 ---@param d vim.event.packchanged.data
@@ -1082,8 +1176,8 @@ api.nvim_create_autocmd('PackChanged', {
     local p = record(d.spec.name)
     if p then
       state.activity(p, nil)
-      -- The commit changed or the plugin is gone, so the one read before is stale.
-      p.rev = nil
+      -- The commit changed or the plugin is gone, so what was read before is stale.
+      p.rev, p.got = nil, nil
       if d.kind == 'delete' then
         p.path, p.deleted = nil, true
       else
