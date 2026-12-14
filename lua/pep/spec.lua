@@ -860,7 +860,7 @@ function M.collect(roots, origin)
         -- the specs are read again.
         local chunk, err
         if texts[i] then
-          chunk, err = load(texts[i], '@' .. file, 't')
+          chunk, err = require('pep.cache').compile(file, texts[i])
         else
           err = ('%s: cannot read it'):format(file)
         end

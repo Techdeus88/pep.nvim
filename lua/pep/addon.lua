@@ -259,10 +259,16 @@ end
 --- Turn on those setup() was given, by name.
 ---@param addons table<string, pep.AddonValue>
 function M.start(addons)
-  for name, value in vim.spairs(addons) do
-    if type(name) == 'string' then
-      M.set(name, value)
-    else
+  -- Names in order; a list entry among them is not a name, and cannot be sorted with one.
+  local names = vim.tbl_filter(function(k)
+    return type(k) == 'string'
+  end, vim.tbl_keys(addons))
+  table.sort(names)
+  for _, name in ipairs(names) do
+    M.set(name, addons[name])
+  end
+  for name, value in pairs(addons) do
+    if type(name) ~= 'string' then
       events.report(
         ('setup(): `addons` takes names: addons = { name = %s }'):format(vim.inspect(value)),
         vim.log.levels.WARN

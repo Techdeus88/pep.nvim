@@ -270,36 +270,39 @@ end
 ---@param confirm? boolean
 function M.update_now(confirm)
   local events = require('pep.events')
-  return async.spawn(
-    'pep update pep',
-    ---@async
-    function()
-      local ask = { verb = 'Update', names = { 'pep' }, footer = true, question = 'Update pep?' }
-      if confirm and not require('pep').ask(ask) then
-        return
-      end
-      local moved, errs = async.await(M.update())
-      for _, err in vim.spairs(errs) do
-        events.report(('could not update pep: %s'):format(err), vim.log.levels.ERROR)
-      end
-      -- Against the code running, not what this update moved: a check may have moved it first.
-      local rev, newer
-      for name, k in vim.spairs(M.kept) do
-        local now = head_file(k.path)
-        if now and (moved[name] or (k.loaded and now ~= k.loaded)) then
-          newer = newer or now
+  return async.loud(
+    async.spawn(
+      'pep update pep',
+      ---@async
+      function()
+        local ask = { verb = 'Update', names = { 'pep' }, footer = true, question = 'Update pep?' }
+        if confirm and not require('pep').ask(ask) then
+          return
         end
-        rev = k.self and now or rev
-      end
-      if not newer then
-        if next(errs) == nil then
-          events.report('pep is up to date')
+        local moved, errs = async.await(M.update())
+        for _, err in vim.spairs(errs) do
+          events.report(('could not update pep: %s'):format(err), vim.log.levels.ERROR)
         end
-        return
+        -- Against the code running, not what this update moved: a check may have moved it first.
+        local rev, newer
+        for name, k in vim.spairs(M.kept) do
+          local now = head_file(k.path)
+          if now and (moved[name] or (k.loaded and now ~= k.loaded)) then
+            newer = newer or now
+          end
+          rev = k.self and now or rev
+        end
+        if not newer then
+          if next(errs) == nil then
+            events.report('pep is up to date')
+          end
+          return
+        end
+        -- pep's own commit; with `self = false`, the extension that moved.
+        events.report(('pep updated to %s · restart to use it'):format((rev or newer):sub(1, 7)))
       end
-      -- pep's own commit; with `self = false`, the extension that moved.
-      events.report(('pep updated to %s · restart to use it'):format((rev or newer):sub(1, 7)))
-    end
+    ),
+    'updating pep'
   )
 end
 

@@ -171,6 +171,23 @@ function M.spawn_as(holder, name, fn, ...)
   return task
 end
 
+--- Say when `task` fails. For a task nobody awaits: its error would go nowhere, as
+--- vim.async keeps the error of a task for whoever awaits it, and nobody does.
+---@param task vim.async.Task
+---@param what string what it was doing, for the message
+---@return vim.async.Task task
+function M.loud(task, what)
+  task:on_complete(function(err)
+    if err ~= nil and err ~= 'closed' then
+      -- Maybe in a fast callback: report() from the main loop.
+      vim.schedule(function()
+        require('pep.events').report(('%s: %s'):format(what, tostring(err)), vim.log.levels.ERROR)
+      end)
+    end
+  end)
+  return task
+end
+
 --- A top-level task whose handle exists before `fn` starts. spawn() runs `fn` at once,
 --- before it can return the handle, so a memo slot filled from its result is still empty
 --- for anything `fn` calls on the way: a plugin's load that, through a config and a
@@ -588,7 +605,14 @@ end
 ---@param fn async fun(): ...
 ---@return any ...
 function M.with_repos(names, fn)
-  local sorted = vim.list_slice(names)
+  -- Each once: a semaphore of 1 taken twice by one holder waits on itself forever.
+  local sorted, seen = {}, {}
+  for _, name in ipairs(names) do
+    if not seen[name] then
+      seen[name] = true
+      sorted[#sorted + 1] = name
+    end
+  end
   table.sort(sorted)
   debug('async', 'repo locks: %s', table.concat(sorted, ', '))
   local held = {}

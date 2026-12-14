@@ -388,8 +388,9 @@ end
 ---@async
 ---@param p pep.Plugin
 ---@param reason string
+---@param retry? boolean load again what failed to load, its dependencies too
 ---@return boolean loaded, string? cancelled why LoadPre stopped it
-local function run(p, reason)
+local function run(p, reason, retry)
   log.debug('loader', '%s: load (%s), state %s', p.name, reason, p.state)
   if p.state ~= 'pending' then
     return p.state == 'loaded'
@@ -419,7 +420,7 @@ local function run(p, reason)
       M.load(d, 'dep of ' .. p.name)
     else
       log.debug('loader', '%s: dependency %s first', p.name, name)
-      local ok, err = async.pawait(M.load(d, 'dep of ' .. p.name))
+      local ok, err = async.pawait(M.load(d, 'dep of ' .. p.name, retry))
       if not ok and err == async.CYCLE then
         -- A cycle no spec shows, through a config of yours.
         events.report(('dependency cycle: `%s` and `%s`'):format(p.name, name), vim.log.levels.WARN)
@@ -487,10 +488,16 @@ end
 --- awaits it does not stop it.
 ---@param p pep.Plugin
 ---@param reason string 'now', 'later', 'event BufReadPost', 'dep of x', ...
+---@param retry? boolean you asked by name: a plugin whose load failed tries again
 ---@return vim.async.Task
-function M.load(p, reason)
+function M.load(p, reason, retry)
   p.task = p.task or {}
   local t = p.task.load
+  if retry and p.state == 'failed' and p.failed_in == 'load' and not (t and not t:completed()) then
+    log.debug('loader', '%s: failed to load before (%s); %s tries again', p.name, p.err, reason)
+    p.err, p.failed_in = nil, nil
+    state.set(p, 'pending', 'retry')
+  end
   -- The same task for every caller, finished or not. Only a plugin back to pending (a
   -- LoadPre that stopped it, a respec that revived it) gets a new one.
   if t and (not t:completed() or p.state ~= 'pending') then
@@ -500,7 +507,7 @@ function M.load(p, reason)
   return async.future('pep load ' .. p.name, function(handle)
     p.task.load = handle
   end, function()
-    local r = vim.F.pack_len(pcall(run, p, reason))
+    local r = vim.F.pack_len(pcall(run, p, reason, retry))
     if r[1] then
       return unpack(r, 2, r.n)
     end

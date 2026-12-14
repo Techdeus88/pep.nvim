@@ -29,14 +29,16 @@ local M = {}
 ---@param names string[]
 ---@return pep.Plugin[] found, string[] unknown
 function M.plugins(names)
-  local found, unknown = {}, {}
+  local found, unknown, seen = {}, {}, {}
   for _, name in ipairs(names) do
     local p = state.plugins[name]
-    if p then
+    -- Named twice: once is what you meant.
+    if p and not seen[name] then
       found[#found + 1] = p
-    else
+    elseif not p and not seen[name] then
       unknown[#unknown + 1] = name
     end
+    seen[name] = true
   end
   if #unknown > 0 then
     events.report(('no plugin %s'):format(table.concat(unknown, ', ')), levels.WARN)
@@ -358,7 +360,7 @@ function subs.load(args)
           async.pawait(require('pep').enable(p.name))
         end
         if p.state ~= 'disabled' then
-          loader.load(p, 'command')
+          loader.load(p, 'command', true)
         end
       end
     end

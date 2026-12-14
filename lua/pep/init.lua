@@ -705,33 +705,47 @@ local function plan(added, confirm, respecced)
     if #now > 0 then
       disk.hold()
     end
-    first = async.spawn(
-      'pep first start',
-      ---@async
-      function()
-        log.debug('first start', 'waiting for the UI with %d plugins', #wait)
-        async.entered(M.ui_coming())
-        -- After the UI has drawn once.
-        async.tick()
-        local d ---@type table
-        local installed = 0
-        installing:with(
-          ---@async
-          function()
-            d = deferred --[[@as table]]
-            deferred = nil
-            log.debug('first start', 'UI up: install %s', d.plugins)
-            installed = install_all(d.plugins, ask_install(d.plugins, d.confirm), true)
-            handler.held = false
+    first = async.loud(
+      async.spawn(
+        'pep first start',
+        ---@async
+        function()
+          local d ---@type table?
+          local installed = 0
+          local ok, err = pcall(
+            ---@async
+            function()
+              log.debug('first start', 'waiting for the UI with %d plugins', #wait)
+              async.entered(M.ui_coming())
+              -- After the UI has drawn once.
+              async.tick()
+              installing:with(
+                ---@async
+                function()
+                  d = deferred --[[@as table]]
+                  deferred = nil
+                  log.debug('first start', 'UI up: install %s', d.plugins)
+                  installed = install_all(d.plugins, ask_install(d.plugins, d.confirm), true)
+                  handler.held = false
+                end
+              )
+              start(d.plugins)
+              log.debug('first start', 'done: %d plugins installed', installed)
+            end
+          )
+          -- Even when it failed: pep.now() and pep.later() functions, and Done, still come.
+          handler.held = false
+          d = d or deferred
+          if d and d.done then
+            done(installed)
           end
-        )
-        start(d.plugins)
-        log.debug('first start', 'done: %d plugins installed', installed)
-        if d.done then
-          done(installed)
+          if not ok then
+            error(err, 0)
+          end
+          return installed
         end
-        return installed
-      end
+      ),
+      'first start'
     )
   end
 
@@ -826,7 +840,10 @@ local function register(name, read, after)
               after(task, first)
             end
             -- Until the `now` plugins have started: what ready() and load() wait for.
-            async.pawait(task)
+            local started, err = async.pawait(task)
+            if not started then
+              error(err, 0)
+            end
           end
         )
         log.debug('register', '%s: %s', name, ok and 'done' or ('failed: ' .. tostring(err)))
@@ -1065,7 +1082,7 @@ function M.load(name)
         events.report(('load(): no plugin `%s`'):format(name), levels.WARN)
         return false
       end
-      local ok, loaded = async.pawait(loader.load(p, 'load'))
+      local ok, loaded = async.pawait(loader.load(p, 'load', true))
       return ok and loaded == true
     end
   )
