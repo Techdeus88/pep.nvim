@@ -176,7 +176,7 @@ H.after_startup(function()
   H.wait(function()
     return lines()[#lines()]:find('again$') ~= nil
   end, 'another')
-  H.eq(vim.api.nvim_win_get_cursor(0)[1], 1, 'not followed from further up')
+  H.eq(vim.api.nvim_win_get_cursor(0)[1], 2, 'not followed from further up: the first message, below the keys')
   H.press('<Tab>')
   H.eq(row('gamma') ~= nil, true, 'and back')
 

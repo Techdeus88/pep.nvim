@@ -7,6 +7,7 @@ local M = {}
 ---@field plugin? pep.Plugin whose row it is, or whose details it is one of
 ---@field head? true the plugin's own row
 ---@field id? string what it is, so the cursor stays on it as rows come and go
+---@field skip? true the cursor never rests on it, though it has an id
 ---@field fold? string what <Enter> opens or closes here: the id of the row it hangs from
 ---@field hl? string the highlight group of the whole line
 ---@field open? boolean whether that is open now

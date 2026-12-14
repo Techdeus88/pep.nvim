@@ -6,6 +6,7 @@
 --                    without Shift and with it
 --   <Enter>          open what is under the cursor, or close it: a plugin's details, the
 --                    plugins behind a trigger, a group of triggers
+--   The cursor rests on plugins, triggers and log lines, and passes by the rest.
 --   In Plugins, on the plugins you selected, or else the one under the cursor:
 --   <Space>          select it, or deselect it; in visual mode, all of those
 --   a                select all, or none               <Esc>  select none
@@ -287,12 +288,67 @@ function M.open(me, enter)
     })
   end
 
+  --- Whether the cursor may rest on a line: a plugin, a trigger, a group of those, or a
+  --- line of the log. Not the keys, the counts, a blank, or the details of a plugin.
+  ---@param line integer
+  ---@return boolean
+  local function rests(line)
+    local row = at[line]
+    return row ~= nil and not row.skip and (row.id ~= nil or views[tab].tail == true)
+  end
+
+  --- The line to rest on, for a cursor that came to `line` from `from`: the one above it,
+  --- or the one below where that would be no step forward, or there is none above.
+  ---@param line integer
+  ---@param from integer
+  ---@return integer? line nil with nothing to rest on
+  local function nearest(line, from)
+    if rests(line) then
+      return line
+    end
+    ---@param by integer
+    ---@return integer?
+    local function look(by)
+      local i = line + by
+      while at[i] and not rests(i) do
+        i = i + by
+      end
+      return at[i] and i or nil
+    end
+    local above, below = look(-1), look(1)
+    if above and not (below and line > from and above <= from) then
+      return above
+    end
+    return below
+  end
+
+  local rested = 1 -- the line the cursor was on last
+
+  --- Have the cursor rest where it may, after it moved.
+  local function settle()
+    local line, col = unpack(api.nvim_win_get_cursor(win))
+    local to = nearest(line, rested)
+    if not to then
+      return
+    elseif to ~= line then
+      api.nvim_win_set_cursor(win, { to, col })
+    end
+    rested = to
+    -- On the first there is, what is above it is in view as well.
+    if to == nearest(1, 1) then
+      api.nvim_win_call(win, function()
+        if to < vim.fn.winheight(win) and vim.fn.line('w0') > 1 then
+          vim.fn.winrestview({ topline = 1 })
+        end
+      end)
+    end
+  end
+
   --- Mark the row under the cursor.
   local function draw_cursor()
     api.nvim_buf_clear_namespace(buf, cursor_ns, 0, -1)
     local line = api.nvim_win_get_cursor(win)[1]
-    local row = at[line]
-    if not (row and (row.id or views[tab].tail)) then
+    if not rests(line) then
       return
     end
     api.nvim_buf_set_extmark(buf, cursor_ns, line - 1, 0, {
@@ -343,7 +399,7 @@ function M.open(me, enter)
     own_line = not draw_bar()
     if own_line then
       local row = keys(width) ---@type pep.Row
-      row.hl = 'PepBarLine'
+      row.hl, row.skip = 'PepBarLine', true
       table.insert(rows, 1, row)
     end
 
@@ -400,6 +456,8 @@ function M.open(me, enter)
         end
       end
     end
+    line = nearest(line, line) or line
+    rested = line
     api.nvim_win_set_cursor(win, { line, 0 })
     draw_cursor()
     draw_keys()
@@ -559,6 +617,7 @@ function M.open(me, enter)
   on('BufWipeout', { buffer = buf }, vim.schedule_wrap(self.finish))
   on('CursorMoved', { buffer = buf }, function()
     if alive() and api.nvim_get_current_win() == win then
+      settle()
       draw_cursor()
     end
   end)

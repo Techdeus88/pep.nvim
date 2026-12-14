@@ -352,7 +352,8 @@ local function details(p, ctx)
   ---@param label string
   ---@return pep.Row
   local function line(label)
-    local row = { plugin = p, id = ('%s/%d'):format(p.name, #rows + 1), fold = p.name, open = true } ---@type pep.Row
+    ---@type pep.Row
+    local row = { plugin = p, id = ('%s/%d'):format(p.name, #rows + 1), skip = true, fold = p.name, open = true }
     row[1], row[2] = { '   │ ', 'PepTrack' }, { cells.fit(label, indent - 5 + 3), 'PepDim' }
     rows[#rows + 1] = row
     return row
