@@ -5,7 +5,8 @@
 --   =  +             taller, and back: half the screen, three quarters, all of it. One key,
 --                    without Shift and with it
 --   <Enter>          open what is under the cursor, or close it: a plugin's details, the
---                    plugins behind a trigger, a group of triggers
+--                    plugins behind a trigger, a group of triggers; in Profile, a plugin's
+--                    options, what vim.pack says of it and its spec, or pep's own
 --   The cursor rests on plugins, triggers and log lines, and passes by the rest.
 --   In Plugins, on the plugins you selected, or else the one under the cursor:
 --   <Space>          select it, or deselect it; in visual mode, all of those
@@ -50,7 +51,13 @@ local heard = {
   'Done',
   'Report',
   'Message',
+  'Phase',
+  'Step',
+  'Run',
 }
+
+-- Those after which vim.pack lists something else.
+local changes_disk = { Pack = true, Installed = true, Updated = true, Deleted = true }
 
 local ns = api.nvim_create_namespace('pep.ui')
 local cursor_ns = api.nvim_create_namespace('pep.ui.cursor')
@@ -102,12 +109,14 @@ end
 --- Open it. Its tasks are the add-on's, so they end with that.
 ---@param me pep.Me
 ---@param enter boolean go to it
+---@param spans pep.ui.Span[] what ran, for the Profile view; it grows
 ---@return pep.Drawer
-function M.open(me, enter)
+function M.open(me, enter, spans)
   require('pep.addons.ui.colors').set()
   local views = {
     require('pep.addons.ui.plugins'),
     require('pep.addons.ui.triggers'),
+    require('pep.addons.ui.profile'),
     require('pep.addons.ui.logs'),
   }
   local tab = 1
@@ -390,6 +399,33 @@ function M.open(me, enter)
     return called[key] or nil
   end
 
+  -- What vim.pack lists, by name, and whether it is being asked. Asked again once what pep
+  -- does may have changed it.
+  local listed, asking ---@type table<string, vim.pack.PlugData>?, boolean?
+
+  --- What vim.pack lists of a plugin, without git: false for nothing, nil until it says.
+  ---@param name string
+  ---@return vim.pack.PlugData|false?
+  local function pack_data(name)
+    if not listed and not asking and require('pep.disk').idle() then
+      asking = true
+      me.task(
+        'list',
+        ---@async
+        function()
+          local ok, list = require('pep.disk').quiet(vim.pack.get, nil, { info = false })
+          async.main()
+          asking, listed = false, {}
+          for _, d in ipairs(ok and list or {}) do
+            listed[d.spec.name] = d
+          end
+          draw()
+        end
+      )
+    end
+    return listed and (listed[name] or false)
+  end
+
   function draw()
     if not alive() then
       return
@@ -397,7 +433,14 @@ function M.open(me, enter)
     local cursor = api.nvim_win_get_cursor(win)
     local was, last = at[cursor[1]], api.nvim_buf_line_count(buf)
     local width = api.nvim_win_get_width(win)
-    local rows = views[tab].rows({ width = width, selected = selected, open = opened, at = commit_names })
+    local rows = views[tab].rows({
+      width = width,
+      selected = selected,
+      open = opened,
+      at = commit_names,
+      spans = spans,
+      pack = pack_data,
+    })
     own_line = not draw_bar()
     if own_line then
       local row = keys(width) ---@type pep.Row
@@ -496,6 +539,9 @@ function M.open(me, enter)
         end
         while item do
           note(item)
+          if changes_disk[item[1]] then
+            listed = nil
+          end
           item = queue.take()
         end
         draw()
@@ -692,7 +738,7 @@ function M.open(me, enter)
       -- Scroll to what it opened, as far as the row itself stays in view.
       local line = api.nvim_win_get_cursor(win)[1]
       local last = line
-      while at[last + 1] and at[last + 1].fold == row.fold do
+      while at[last + 1] and vim.startswith(at[last + 1].id or '', row.fold .. '/') do
         last = last + 1
       end
       if last > vim.fn.line('w$', win) then

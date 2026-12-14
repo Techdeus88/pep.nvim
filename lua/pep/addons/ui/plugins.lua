@@ -248,7 +248,7 @@ end
 
 ---@param ms number
 ---@return string
-local function speed(ms)
+function M.speed(ms)
   return ms < 10 and 'PepFast' or ms < 30 and 'PepMedium' or 'PepSlow'
 end
 
@@ -543,7 +543,7 @@ function M.rows(ctx)
       took = { { ' → ', 'PepText' }, { far and ('%d%% '):format(far) or '', 'PepBusy' } }
       vim.list_extend(took, far and cells.bar(far / 100, n, 'PepBusy') or cells.sweep(n, 'PepBusy'))
     elseif p.state == 'loaded' and p.load_ms then
-      local color = speed(p.load_ms)
+      local color = M.speed(p.load_ms)
       took = { { ' → ', 'PepText' }, { M.ms(p.load_ms), color } }
       if bar_cells > 0 then
         took[#took + 1] = { ' ' }

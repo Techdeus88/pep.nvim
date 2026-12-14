@@ -17,6 +17,9 @@ local M = {}
 ---@field selected table<string, true> plugins, by name
 ---@field open table<string, boolean> what <Enter> opened or closed, by id
 ---@field at fun(p: pep.Plugin): pep.At? what its commit is called; nil while git is asked
+---@field spans pep.ui.Span[] what ran, since the add-on came on
+---@field pack fun(name: string): vim.pack.PlugData|false? what vim.pack lists of it; false: nothing;
+---nil while it is busy
 
 local width = vim.api.nvim_strwidth
 

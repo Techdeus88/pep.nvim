@@ -141,6 +141,19 @@ function M.set()
   end
   set('PepFired', { fg = mix(gold, fg, 0.35), bold = true, underline = true, ctermfg = cgold })
 
+  -- The Profile view: the parts of a load, pep around them, and functions of yours.
+  for name, c in pairs({
+    Init = { violet, cviolet },
+    Packadd = { blue, cblue },
+    Opts = { aqua, caqua },
+    Config = { gold, cgold },
+    After = { orange, corange },
+    Pep = { dim, 8 },
+    Run = { green, cgreen },
+  }) do
+    set('PepSpan' .. name, { fg = c[1], ctermfg = c[2] })
+  end
+
   -- How long a load took.
   set('PepFast', { fg = green, ctermfg = cgreen })
   set('PepMedium', { fg = gold, ctermfg = cgold })

@@ -80,8 +80,8 @@ local function run()
   on('j', 'Commands', 'past the blank, the next group')
   on('k', 'waiting entery', 'and back')
 
-  -- Logs: every line.
-  typed('<Tab>')
+  -- Profile: what ran, then Logs: every line.
+  typed('<Tab><Tab>')
   local last = api.nvim_win_get_cursor(0)[1]
   H.eq(last, api.nvim_buf_line_count(0), 'Logs: at the end')
   typed('k')

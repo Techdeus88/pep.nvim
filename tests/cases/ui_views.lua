@@ -148,7 +148,7 @@ H.after_startup(function()
   end, 'it to slide up')
   vim.wait(50)
   vim.api.nvim_win_resize(0, -1, 40, {})
-  vim.o.columns = 200
+  vim.o.columns = 220
   vim.api.nvim_exec_autocmds('VimResized', {})
   H.eq(vim.wo.winbar:find('<enter>') ~= nil and lines()[1]:find('<space>') == nil, true, 'or on the bar, with room')
 
