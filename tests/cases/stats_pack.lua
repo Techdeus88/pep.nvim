@@ -1,7 +1,6 @@
 -- The stats add-on, and its pep.stats({ pack = true }) on a first start, as a dashboard asks for it while the batch
--- still waits for the UI. vim.pack reads its lockfile once, at its first call: a call from
--- stats() would be that one, and vim.pack would then clone over what pep installed, fail,
--- and delete it.
+-- still waits for the UI. vim.pack's first call installs what the lockfile lists: one from
+-- stats() would be that call, ahead of the batch.
 local H = dofile(vim.env.PEP_ROOT .. '/tests/helpers.lua')
 local pep, events, disk = require('pep'), require('pep.events'), require('pep.disk')
 

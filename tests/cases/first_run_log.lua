@@ -3,19 +3,23 @@ local H = dofile(vim.env.PEP_ROOT .. '/tests/helpers.lua')
 local pep, events, disk = require('pep'), require('pep.events'), require('pep.disk')
 local log = require('pep.log')
 
--- One clone at a time, in order of name: what is on disk at each report is then known.
-require('pep.clone').parallel = 1
+-- vim.pack runs two per core: half a core has it install one at a time, in your order, so
+-- what is on disk at each report is known.
+---@diagnostic disable-next-line: duplicate-set-field
+vim.uv.available_parallelism = function()
+  return 0.5
+end
 -- Headless Neovim never gets a UI; pretend one is coming, and send UIEnter by hand.
 pep.ui_coming = function()
   return true
 end
 
----@type { name: string, early_on_disk: boolean }[]
+---@type { name: string, alpha_on_disk: boolean }[]
 local each = {}
 events.on('Report', function(d)
   if d.msg:find('^installed [%w.]+ · in %d') then
-    local early = vim.uv.fs_stat(vim.fs.joinpath(disk.dir, 'early')) ~= nil
-    each[#each + 1] = { name = d.plugin, early_on_disk = early }
+    local alpha = vim.uv.fs_stat(vim.fs.joinpath(disk.dir, 'alpha.nvim')) ~= nil
+    each[#each + 1] = { name = d.plugin, alpha_on_disk = alpha }
   end
 end)
 local over = false
@@ -39,11 +43,14 @@ H.after_startup(function()
     return over and H.plugin('early').state == 'loaded'
   end, 'the batch to install and start')
 
-  H.eq(each, {
-    { name = 'alpha.nvim', early_on_disk = false },
-    { name = 'beta.nvim', early_on_disk = false },
-    { name = 'early', early_on_disk = true },
-  }, 'one report for each, as it installs, and none for what failed')
+  H.eq(each[1], { name = 'early', alpha_on_disk = false }, 'the first is told while others are still to come')
+  H.eq(
+    vim.tbl_map(function(e)
+      return e.name
+    end, each),
+    { 'early', 'beta.nvim', 'alpha.nvim' },
+    'one report for each, as it installs, and none for what failed'
+  )
   H.eq(H.noted('^installed 3 plugins · 1 plugin failed: missing · in %d'), true, 'then how many in all')
   H.eq(H.noted('handler failed'), false, 'the check at Installed passed')
 

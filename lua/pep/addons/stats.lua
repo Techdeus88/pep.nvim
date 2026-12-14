@@ -57,9 +57,8 @@ return function(me)
       s.plugins = plugins()
     end
     -- No git. Not while vim.pack is writing, nor before pep's own first call to it: that
-    -- one reads the lockfile for the whole session, so a get() ahead of it, from a
-    -- dashboard on a first start, makes vim.pack clone over what pep installs and then
-    -- delete it.
+    -- one installs what the lockfile lists and the disk lacks, so a get() ahead of it, from
+    -- a dashboard on a new machine, would install all that before the UI is up.
     if opts.pack and disk.idle() then
       local ok, list = pcall(vim.pack.get, nil, { info = false })
       s.pack = ok and list or nil

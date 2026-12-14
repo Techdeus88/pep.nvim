@@ -112,7 +112,7 @@ end
 ---@param opts? table
 ---@return pep.Plugin? p
 ---@return string[]? cmd
----@return string? sub clone or checkout
+---@return string? sub clone, checkout or submodule
 local function reporting(cmd, opts)
   if type(cmd) ~= 'table' or cmd[1] ~= 'git' then
     return
@@ -122,10 +122,13 @@ local function reporting(cmd, opts)
     i = i + (cmd[i] == '-c' and 2 or 1)
   end
   local sub = cmd[i]
-  local path = sub == 'clone' and cmd[#cmd] or sub == 'checkout' and opts and opts.cwd
+  local path = sub == 'clone' and cmd[#cmd] or (sub == 'checkout' or sub == 'submodule') and opts and opts.cwd
   local p = path and state.plugins[vim.fs.basename(path)]
   if not p then
     return
+  end
+  if sub == 'submodule' then
+    return p, cmd, sub
   end
   local out = vim.list_slice(cmd)
   for j = i + 1, #out do
@@ -140,13 +143,35 @@ end
 
 --- While vim.pack installs or updates: each clone and checkout it runs reports how far
 --- it is on its plugin's row. A checkout that ends well is that plugin's last step.
+---@param ended? fun(p: pep.Plugin, ms?: number, err?: string) called as each install ends, right
+---in git's callback: with how long it took, or what git said of the step that failed
 ---@return fun() restore
-function M.watch()
+function M.watch(ended)
   local system = vim.system
+  local began = {} ---@type table<pep.Plugin, number>
+  --- A git of an install that failed ends it, and so does the last one: its submodules.
+  local function step(p, sub, out)
+    if not ended or p.activity ~= 'installing' then
+      return
+    elseif out.code ~= 0 then
+      local err = vim.trim(out.stderr or '')
+      ended(p, nil, err ~= '' and err or ('git %s exited with %d'):format(sub, out.code))
+    elseif sub == 'submodule' then
+      ended(p, (vim.uv.hrtime() - (began[p] or vim.uv.hrtime())) / 1e6)
+    end
+  end
   local function wrapped(cmd, opts, on_exit)
     local p, args, sub = reporting(cmd, opts)
     if not (p and args and on_exit) then
       return system(cmd, opts, on_exit)
+    end
+    if sub == 'clone' then
+      began[p] = vim.uv.hrtime()
+    elseif sub == 'submodule' then
+      return system(cmd, opts, function(out)
+        step(p, sub, out)
+        on_exit(out)
+      end)
     end
     local scale = sub
     if sub == 'checkout' and p.activity == 'installing' then
@@ -160,6 +185,7 @@ function M.watch()
       if out.code == 0 and sub == 'checkout' then
         M.set(p, 100)
       end
+      step(p, sub, out)
       on_exit(out)
     end)
   end

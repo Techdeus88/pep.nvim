@@ -25,14 +25,24 @@ local synced = false
 local adding = false
 ---@type pep.Plugin[]
 local queue = {}
+-- Set while a batch installs whose plugins are each reported as they are done.
+local each = false
+-- Those whose install failed in the add() under way, with what git said. vim.pack takes
+-- what its lockfile lists for installed before it has tried: it fires PackChanged for one
+-- that failed, and leaves a half-made checkout on disk without a word.
+---@type table<string, string>
+local failing = {}
+-- Those pep has vim.pack drop for that. Their events are about nothing you have.
+---@type table<string, true>
+local dropping = {}
 -- Specs the first vim.pack call takes along: set by hold() while a batch waits for the
--- UI, so that batch makes the first call, and pep can clone it.
+-- UI, so that batch makes the first call.
 ---@type table[]?
 local held
--- Lockfile entries pep took out before vim.pack's first read, for plugins it could not
--- install then: vim.pack would install them at once, holding the editor. Put back after
--- each vim.pack call, which rewrites the lockfile without them, so the next start
--- installs them at the commits it records. Until vim.pack installs one.
+-- The lockfile's entries for plugins not on disk at vim.pack's first call, which installs
+-- them. It forgets the entry of one it could not install, so that is put back after each
+-- vim.pack call, and the next start installs it at the commit it records. Until vim.pack
+-- installs it.
 ---@type table<string, table>
 local pins = {}
 -- One first call: an add() that comes while it is made waits, and is then one like any other.
@@ -242,7 +252,15 @@ local function call(op, names, fn, ...)
   local ok, res = async.pack(function(...)
     local release = listen()
     -- Its git commands report how far they are, on each plugin's row.
-    local restore = watch and progress.watch()
+    local restore = watch
+      and progress.watch(function(p, ms, why)
+        failing[p.name] = why
+        if ms and each then
+          vim.schedule(function()
+            events.report(('installed %s · in %.1fs'):format(p.name, ms / 1000), nil, p.name)
+          end)
+        end
+      end)
     local r = vim.F.pack_len(pcall(fn, ...))
     if restore then
       restore()
@@ -409,26 +427,6 @@ function M.import_lazy_lock(plugins)
   return names
 end
 
---- How vim.pack writes a spec's `version` in its lockfile, and reads it back.
----@param v? string|vim.VersionRange
----@return string?
-local function lock_version(v)
-  if v == nil then
-    return nil
-  end
-  return type(v) == 'string' and ("'%s'"):format(v) or tostring(v)
-end
-
----@param v any
----@return (string|vim.VersionRange)?
-local function unlock_version(v)
-  if type(v) ~= 'string' then
-    return nil
-  end
-  local ok, range = pcall(vim.version.range, v)
-  return v:match("^'(.+)'$") or (ok and range or nil)
-end
-
 ---@async
 ---@param lock table
 local function write_lock(lock)
@@ -456,6 +454,59 @@ function M.repin()
   end
 end
 
+--- Remember what the lockfile says of the plugins it lists that are not on disk.
+---@async
+---@return table<string, table> locked
+local function pin_missing()
+  local lock = read_json(M.lockfile())
+  for name, l in pairs(lock and type(lock.plugins) == 'table' and lock.plugins or {}) do
+    if type(l) == 'table' and type(l.rev) == 'string' and not uv.fs_stat(vim.fs.joinpath(M.dir, name)) then
+      pins[name] = l
+    end
+  end
+  log.debug('disk', 'missing, and in the lockfile: %s', vim.tbl_keys(pins))
+  return vim.deepcopy(pins)
+end
+
+--- Say which plugins did not get the lockfile's commit. vim.pack tries one again that did
+--- not download, but has forgotten its entry by then: it installs what the spec names, and
+--- records that.
+---@async
+---@param locked table<string, table> from pin_missing()
+local function tell_moved(locked)
+  if not next(locked) then
+    return
+  end
+  local now = M.locked()
+  for name, l in vim.spairs(locked) do
+    if now[name] and now[name] ~= l.rev then
+      local msg = '`%s` is at %s, not at the %s your lockfile had: its first download failed, and vim.pack tried again '
+        .. 'without it. The lockfile has the new one'
+      events.report(msg:format(name, now[name]:sub(1, 7), l.rev:sub(1, 7)), vim.log.levels.WARN, name)
+    end
+  end
+end
+
+--- Have vim.pack drop the half-made checkouts it takes for installed.
+---@async
+---@return string[] dropped
+local function drop_halves()
+  local names = vim.tbl_filter(function(name)
+    return uv.fs_stat(vim.fs.joinpath(M.dir, name)) ~= nil
+  end, vim.tbl_keys(failing))
+  if #names > 0 then
+    table.sort(names)
+    log.debug('disk', 'half installed, dropped: %s', names)
+    for _, name in ipairs(names) do
+      dropping[name] = true
+    end
+    M.quiet(vim.pack.del, names, { force = true })
+    dropping = {}
+    M.repin()
+  end
+  return names
+end
+
 -- add -----------------------------------------------------------------------
 
 --- Keep the first vim.pack call for a batch that waits for the UI: until it comes, what
@@ -467,144 +518,12 @@ function M.hold()
   end
 end
 
----@param spec table
----@return string
-local function spec_name(spec)
-  return spec.name or (spec.src:gsub('%.git$', '')):match('[^/]+$') or spec.src
-end
-
--- An Always to the install prompt, as vim.pack keeps one.
-local confirm_all = false
-
---- vim.pack's install prompt, for what pep installs in its place.
----@param list pep.Clone[]
----@return boolean
-local function confirm_install(list)
-  if confirm_all then
-    return true
-  end
-  local width = 0
-  for _, c in ipairs(list) do
-    width = math.max(width, api.nvim_strwidth(c.spec.name))
-  end
-  local lines = {}
-  for i, c in ipairs(list) do
-    local pad = (' '):rep(width - api.nvim_strwidth(c.spec.name) + 1)
-    lines[i] = ('%s%sfrom %s'):format(c.spec.name, pad, c.spec.src)
-  end
-  local msg = ('These plugins will be installed:\n\n%s\n'):format(table.concat(lines, '\n'))
-  local choice = vim.fn.confirm(msg, 'Proceed? &Yes\n&No\n&Always', 1, 'Question')
-  confirm_all = choice == 3
-  vim.cmd.redraw()
-  return choice ~= 2
-end
-
---- Before vim.pack's first call of the session, once the editor is up: clone what that
---- call would install, specs and lockfile entries alike, in pep's own tasks, and write
---- their lockfile entries. During init.lua vim.pack installs, holding the editor, as a
---- script such as `nvim --headless +"Pep sync" +qa` expects.
----@async
----@param specs table[] what the first call gets
----@param confirm? boolean|'no'
----@param each? boolean report each plugin as it installs
----@param lead? pep.Lead
----@return table[] specs # less those pep could not install, which vim.pack must not get
----@return table<string, string> why # by name, for those
----@return boolean|'no'|nil confirm # what is left for vim.pack to ask
-local function first_clones(specs, confirm, each, lead)
-  if confirm == 'no' or vim.v.vim_did_enter ~= 1 then
-    log.debug(
-      'disk',
-      'first clones: none, vim.pack installs (%s)',
-      confirm == 'no' and 'answered no' or 'during init.lua'
-    )
-    return specs, {}, confirm
-  end
-  local lock = read_json(M.lockfile()) or {}
-  local locked = type(lock.plugins) == 'table' and lock.plugins or {}
-  local list, seen = {}, {}
-  local function want(spec, l)
-    local name = spec_name(spec)
-    local path = vim.fs.joinpath(M.dir, name)
-    if seen[name] or uv.fs_stat(path) then
-      return
-    end
-    seen[name] = true
-    local c = { spec = vim.deepcopy(spec), path = path } ---@type pep.Clone
-    c.spec.name = name
-    -- As vim.pack: a plugin the lockfile lists installs from its src, at its commit.
-    if type(l) == 'table' and type(l.rev) == 'string' and type(l.src) == 'string' then
-      c.rev, c.spec.src = l.rev, l.src
-      if c.spec.version == nil then
-        c.spec.version = unlock_version(l.version)
-      end
-    end
-    list[#list + 1] = c
-  end
-  for _, s in ipairs(specs) do
-    want(s, locked[spec_name(s)])
-  end
-  for name, l in pairs(locked) do
-    if type(l) == 'table' and type(l.rev) == 'string' and type(l.src) == 'string' then
-      want({ src = l.src, name = name }, l)
-    end
-  end
-  if #list == 0 then
-    log.debug('disk', 'first clones: nothing missing')
-    return specs, {}, confirm
-  end
-  table.sort(list, function(a, b)
-    return a.spec.name < b.spec.name
-  end)
-  log.debug(
-    'disk',
-    'first clones: pep clones %d: %s',
-    #list,
-    table.concat(
-      vim.tbl_map(function(c)
-        return c.spec.name .. (c.rev and ('@' .. c.rev:sub(1, 7)) or '')
-      end, list),
-      ', '
-    )
-  )
-  if confirm then
-    async.main()
-    if not confirm_install(list) then
-      log.debug('disk', 'first clones: answered no')
-      return specs, {}, 'no'
-    end
-  end
-
-  local res = require('pep.clone').run(list, each, lead)
-  log.debug('disk', 'first clones: %d installed, failed %s', vim.tbl_count(res.installed), res.failed)
-  -- Read again: a clone takes a while.
-  lock = read_json(M.lockfile()) or {}
-  if type(lock.plugins) ~= 'table' then
-    lock.plugins = {}
-  end
-  for _, c in ipairs(list) do
-    local name = c.spec.name
-    local sha = res.installed[name]
-    if sha then
-      lock.plugins[name] = { src = c.spec.src, rev = sha, version = lock_version(c.spec.version) }
-    elseif lock.plugins[name] ~= nil then
-      pins[name], lock.plugins[name] = lock.plugins[name], nil
-    end
-  end
-  write_lock(lock)
-  local kept_specs = vim.tbl_filter(function(s)
-    return res.failed[spec_name(s)] == nil
-  end, specs)
-  return kept_specs, res.failed, false
-end
-
 ---@async
 ---@param plugins pep.Plugin[]
 ---@param confirm? boolean|'no'
 ---@param release? boolean
----@param lead? pep.Lead
 ---@return pep.Plugin[] failed
-local function add(plugins, confirm, release, lead)
+local function add(plugins, confirm, release)
   -- Only vim.pack's own fields: it deep-copies every spec, and `data` holds functions.
   local specs, names = {}, {}
   for _, p in ipairs(plugins) do
@@ -622,8 +541,9 @@ local function add(plugins, confirm, release, lead)
   for _, s in ipairs(hold and specs or {}) do
     hold = hold and uv.fs_stat(vim.fs.joinpath(M.dir, s.name)) ~= nil
   end
-  local why = {}
   local err
+  local locked ---@type table<string, table>?
+  local halves = {} ---@type string[]
   log.debug(
     'disk',
     'add %s: %s',
@@ -646,16 +566,10 @@ local function add(plugins, confirm, release, lead)
     for _, s in ipairs(keep and keep.specs() or {}) do
       specs[#specs + 1] = s
     end
-    adding = true
-    local ok, a, b, c = pcall(first_clones, specs, confirm, release, lead)
-    if not ok then
-      adding = false
-      error(a, 0)
-    end
-    specs, why, confirm = a, b, c
+    locked = pin_missing()
   end
   if not hold and (#specs > 0 or not synced) then
-    adding = true
+    adding, each, failing = true, release == true, {}
     local ok
     ok, err = call('add', names, function()
       -- A no pep already got: vim.pack's prompt gets it too, and takes its own way out.
@@ -683,8 +597,12 @@ local function add(plugins, confirm, release, lead)
         error(r[2], 0)
       end
     end)
-    adding = false
+    adding, each = false, false
     err = not ok and err or nil
+    halves = drop_halves()
+    if locked then
+      tell_moved(locked)
+    end
   end
 
   local failed, rerun = {}, {} ---@type pep.Plugin[], pep.Plugin[]
@@ -692,10 +610,9 @@ local function add(plugins, confirm, release, lead)
     if p.activity == 'installing' then
       state.activity(p, nil)
     end
-    -- vim.pack deletes what it fails to install, a clone of pep's included: a path set
-    -- before the call may be gone. Looked at only after an error, so a normal start pays
-    -- nothing.
-    if err and p.path and not p.dir and not uv.fs_stat(p.path) then
+    -- vim.pack deletes what it fails to install: a path set before the call may be gone.
+    -- Looked at only after an error, so a normal start pays nothing.
+    if (err or #halves > 0) and p.path and not p.dir and not uv.fs_stat(p.path) then
       log.debug('disk', '%s: gone from disk after vim.pack failed', p.name)
       p.path, p.rev = nil, nil
     end
@@ -716,21 +633,15 @@ local function add(plugins, confirm, release, lead)
       return p.name
     end, failed)
     local lines = { ('not installed: %s'):format(table.concat(list, ', ')) }
-    for _, p in ipairs(failed) do
-      if why[p.name] then
-        lines[#lines + 1] = ('`%s`: %s'):format(p.name, why[p.name])
-      end
+    for _, name in ipairs(halves) do
+      lines[#lines + 1] = ('`%s`:\n%s'):format(name, failing[name])
     end
     if err then
-      lines[#lines + 1] = tostring(err)
+      -- Git's words for each plugin, without where in vim.pack they were raised.
+      local said = tostring(err):gsub('[^\n]-pack%.lua:%d+: ', ''):gsub('^vim%.pack:%s+', '')
+      lines[#lines + 1] = vim.trim(said)
     end
-    local cancelled = vim.iter(failed):all(
-      ---@param p pep.Plugin
-      function(p)
-        return why[p.name] == 'cancelled'
-      end
-    )
-    events.report(table.concat(lines, '\n'), cancelled and vim.log.levels.WARN or vim.log.levels.ERROR)
+    events.report(table.concat(lines, '\n'), vim.log.levels.ERROR)
   end
 
   local build = require('pep.build')
@@ -753,16 +664,15 @@ end
 ---@param plugins pep.Plugin[]
 ---@param confirm? boolean|'no' ask before installing, vim.pack's prompt; 'no': answered, with no
 ---@param release? boolean the batch hold() kept the first call for: each is reported as it installs
----@param lead? pep.Lead which of them to install first, when pep clones them
 ---@return pep.Plugin[] failed not on disk afterwards
-function M.add(plugins, confirm, release, lead)
+function M.add(plugins, confirm, release)
   if synced then
-    return add(plugins, confirm, release, lead)
+    return add(plugins, confirm, release)
   end
   return first_call:with(
     ---@async
     function()
-      return add(plugins, confirm, release, lead)
+      return add(plugins, confirm, release)
     end
   )
 end
@@ -1120,7 +1030,7 @@ api.nvim_create_autocmd('PackChangedPre', {
     local d = ev.data
     log.debug('disk', 'PackChangedPre %s %s', d.kind, d.spec.name)
     -- What pep keeps itself changes unannounced.
-    if kept(d.spec.name) then
+    if kept(d.spec.name) or dropping[d.spec.name] then
       return
     end
     local p = record(d.spec.name)
@@ -1158,11 +1068,15 @@ api.nvim_create_autocmd('PackChanged', {
   callback = function(ev)
     local d = ev.data
     log.debug('disk', 'PackChanged %s %s at %s', d.kind, d.spec.name, d.path)
-    -- vim.pack has its own lockfile entry for it now.
     if d.kind == 'install' then
+      if failing[d.spec.name] or not uv.fs_stat(d.path) then
+        log.debug('disk', '%s: it did not install, whatever vim.pack says', d.spec.name)
+        return
+      end
+      -- vim.pack has its own lockfile entry for it now.
       pins[d.spec.name] = nil
     end
-    if kept(d.spec.name) then
+    if kept(d.spec.name) or dropping[d.spec.name] then
       return
     end
     local p = record(d.spec.name)

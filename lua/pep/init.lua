@@ -103,8 +103,8 @@ local option_types = {
 --- an add() meanwhile joins it
 local deferred
 -- Held from deciding what a batch installs until that is on disk. An add() while the batch
--- that waited for the UI installs would make vim.pack's first call a second time, and clone
--- what the first one is cloning: it waits here, and finds that batch in place.
+-- that waited for the UI installs would make vim.pack's first call before that one can:
+-- it waits here, and finds that batch in place.
 local installing = async.semaphore(1)
 
 ---@class pep.BaseStats
@@ -381,9 +381,8 @@ end
 ---@param confirm? boolean|'no'
 ---@param release? boolean the batch that waited for the UI: it makes vim.pack's first call,
 --- and each plugin is reported as it installs
----@param lead? pep.Lead
 ---@return integer installed how many that were missing are on disk now
-local function install_all(install, confirm, release, lead)
+local function install_all(install, confirm, release)
   local t = hrtime()
   local missing = {}
   for _, p in ipairs(install) do
@@ -404,7 +403,7 @@ local function install_all(install, confirm, release, lead)
     events.emit('Installing', { names = missing })
   end
   local failed = {}
-  for _, p in ipairs(disk.add(install, confirm, release, lead)) do
+  for _, p in ipairs(disk.add(install, confirm, release)) do
     failed[#failed + 1] = p.name
     -- A plugin that was running when it was deleted stays as it was: nothing moves it to failed.
     if state.can(p, 'failed') then
@@ -582,8 +581,7 @@ end
 --- Load your colorscheme ahead of the batch its plugin is in, once that and all it needs
 --- is on disk. Left to the batch when one of those is not, or has a build to run first.
 ---@async
----@param fresh? boolean pep just cloned them: their builds have not run
-local function start_theme(fresh)
+local function start_theme()
   if theme.pick() then
     require('pep.graph').check(events.report)
   end
@@ -599,7 +597,7 @@ local function start_theme(fresh)
       return
     end
     q.path = q.path or path
-    if q.data.build and (fresh or build.interrupted(q)) then
+    if q.data.build and build.interrupted(q) then
       log.debug('theme', '%s waits for the batch: %s has a build to run', p.name, q.name)
       return
     end
@@ -607,24 +605,6 @@ local function start_theme(fresh)
   arm_new(group)
   -- Not waited for: a config of yours may await whatever it likes.
   handler.fire(p, 'now')
-end
-
---- What the first install clones first: your colorscheme's plugin, with what it needs.
----@return pep.Lead?
-local function theme_lead()
-  local names = {}
-  for _, p in ipairs(theme.group()) do
-    names[p.name] = true
-  end
-  if next(names) then
-    return {
-      names = names,
-      ---@async
-      ready = function()
-        start_theme(true)
-      end,
-    }
-  end
 end
 
 --- Run init hooks, arm every plugin on disk, then load what can load now.
@@ -720,8 +700,8 @@ local function plan(added, confirm, respecced)
     -- pep.later() functions wait with it; when only some plugins are missing, the rest started.
     handler.held = #now == 0
     deferred = { plugins = wait, confirm = confirm }
-    -- What is on disk starts now, without vim.pack: its first call waits for the batch,
-    -- so pep can clone that batch in tasks you can cancel.
+    -- What is on disk starts now, without vim.pack: its first call installs all that is
+    -- missing, so it waits for the batch too.
     if #now > 0 then
       disk.hold()
     end
@@ -741,7 +721,7 @@ local function plan(added, confirm, respecced)
             d = deferred --[[@as table]]
             deferred = nil
             log.debug('first start', 'UI up: install %s', d.plugins)
-            installed = install_all(d.plugins, ask_install(d.plugins, d.confirm), true, theme_lead())
+            installed = install_all(d.plugins, ask_install(d.plugins, d.confirm), true)
             handler.held = false
           end
         )
@@ -955,16 +935,6 @@ end
 ---@return vim.async.Task
 function M.ready()
   return registering or async.spawn('pep ready', function() end)
-end
-
---- Stop installs pep is cloning: those named, or all. Only the session's first install,
---- once the editor is up, is pep's to stop; later ones are vim.pack's. A plugin stopped
---- is not installed this session, and installs on the next start, or with :Pep sync.
----@param names? string[]
----@return string[] stopped
-function M.cancel(names)
-  log.debug('cancel', 'cancel %s', names and table.concat(names, ', ') or 'all')
-  return require('pep.clone').cancel(names)
 end
 
 --- Install what your specs list and the disk lacks. A plugin whose install failed gets

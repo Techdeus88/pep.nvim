@@ -6,7 +6,6 @@
 --   :Pep update pep       update pep itself
 --   :Pep restore [name..] back to the commits the lockfile records; ! without asking
 --   :Pep sync             install what is missing, then clean
---   :Pep cancel [name..]  stop installs pep is cloning: the first of a session, in the UI
 --   :Pep clean            delete what no spec names any more; ! without asking
 --   :Pep del name..       delete plugins from disk; ! without asking
 --   :Pep build name..     run builds again
@@ -302,17 +301,6 @@ function subs.del(args, bang)
   )
 end
 
-function subs.cancel(args)
-  local names = require('pep').cancel(#args > 0 and args or nil)
-  if #names > 0 then
-    return events.report(('cancelling: %s'):format(table.concat(names, ', ')))
-  end
-  if require('pep.disk').busy() then
-    return events.report("vim.pack's own installs and updates cannot be cancelled", levels.WARN)
-  end
-  events.report(#args > 0 and ('not installing: %s'):format(table.concat(args, ', ')) or 'nothing to cancel')
-end
-
 function subs.sync(_, bang)
   run(
     'sync',
@@ -412,8 +400,6 @@ function M.complete(lead, line)
     if words[2] == 'update' then
       res[#res + 1] = 'pep'
     end
-  elseif words[2] == 'cancel' then
-    res = require('pep.clone').names()
   elseif words[2] == 'del' then
     -- What is on disk: your plugins, and those no spec names any more.
     local disk = require('pep.disk')
