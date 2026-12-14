@@ -9,6 +9,7 @@
 local events = require('pep.events')
 local loader = require('pep.loader')
 local disk = require('pep.disk')
+local cache = require('pep.cache')
 local state = require('pep.state')
 local log = require('pep.log')
 
@@ -68,14 +69,29 @@ local function tops_of(p)
   return res
 end
 
+--- Which plugins have which top-level module: as the last session saved it, when no
+--- plugin's lua/ folder has changed since, else read from those folders, and saved.
 ---@return table<string, pep.Plugin[]>
 local function scan()
-  local res = {}
-  for _, p in ipairs(state.list) do
-    for _, top in ipairs(tops_of(p)) do
-      res[top] = res[top] or {}
-      table.insert(res[top], p)
+  -- Before the folders are read: one that changes meanwhile gives another key next time.
+  local key = cache.key(state.list, dir_of)
+  local names = cache.read(key)
+  log.debug('require', 'module map: %s', names and 'from the cache' or 'read from the lua/ folders')
+  if not names then
+    names = {}
+    for _, p in ipairs(state.list) do
+      for _, top in ipairs(tops_of(p)) do
+        names[top] = names[top] or {}
+        table.insert(names[top], p.name)
+      end
     end
+    cache.save(key, names)
+  end
+  local res = {}
+  for top, list in pairs(names) do
+    res[top] = vim.tbl_map(function(name)
+      return state.plugins[name]
+    end, list)
   end
   return res
 end

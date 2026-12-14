@@ -1,7 +1,15 @@
 -- The updates add-on: `:Pep check` fetches each plugin and says which have updates, moving
--- none; so does :Pep sync once it is done. It never checks unasked.
---   pep.check(names?)  the same, as a task
---   pep.updates()      what the last check found
+-- none; so does :Pep sync once it is done.
+--   pep.check(names?, opts?)  the same, as a task
+--   pep.updates()             what the last check found
+--
+-- What opens a list of your plugins calls pep.check(nil, { due = true }). That fetches every
+-- plugin when the last full check, in any Neovim, is an hour old; before that it only
+-- compares each repo with what was last fetched, without the network. When the last full
+-- check began is kept in the state folder, as pep/state.json:
+--   {"checker":{"last_check":1797283371}}
+-- What has just been cloned is as new as a check would find it, so a first start counts as
+-- one, and nothing is checked on its behalf until that is an hour old.
 --
 -- Fetches run side by side, each holding its repo's lock, so an update of that repo waits
 -- for it, and each shows how far it is on its plugin's row. A fetch the network failed is
@@ -25,6 +33,55 @@ local parallel = 2 * (vim.uv.available_parallelism() or 1)
 
 local title = 'Checking for updates'
 
+--- How old the last full check may be, in seconds, before one is due.
+local every = 3600
+
+local state_file = vim.fs.joinpath(vim.fn.stdpath('state') --[[@as string]], 'pep', 'state.json')
+
+--- What the state file holds; an empty table when there is none, or it is not JSON.
+---@async
+---@return table<string, any>
+local function read_state()
+  local ok, saved = pcall(vim.json.decode, async.read(state_file) or '')
+  return ok and type(saved) == 'table' and saved or {}
+end
+
+--- When the last full check began, in seconds since 1970; 0: never.
+---@param saved table<string, any>
+---@return integer
+local function last_check(saved)
+  local checker = saved.checker
+  return type(checker) == 'table' and tonumber(checker.last_check) or 0
+end
+
+--- Keep when the last full check began. The rest of the file stays as it is.
+---@async
+---@param at integer
+---@param instead_of? integer only when the file still says this
+---@return integer before what it said
+local function keep_time(at, instead_of)
+  local saved = read_state()
+  local before = last_check(saved)
+  if instead_of and before ~= instead_of then
+    return before
+  end
+  saved.checker = type(saved.checker) == 'table' and saved.checker or {}
+  saved.checker.last_check = at
+  if not async.write(state_file, vim.json.encode(saved)) then
+    log.debug('check', 'could not write %s', state_file)
+  end
+  return before
+end
+
+--- Whether a full check that began at `at` is too old. One from the future is: the clock
+--- was set back.
+---@param at integer
+---@return boolean
+local function old(at)
+  local age = os.time() - at
+  return age < 0 or age >= every
+end
+
 --- The plugins a check can fetch: on disk, and from git. A local `dir` is yours.
 ---@param names? string[]
 ---@return pep.Plugin[]
@@ -35,6 +92,22 @@ local function checkable(names)
   return vim.tbl_filter(function(p)
     return p.path ~= nil and not p.dir
   end, list)
+end
+
+--- Where an update would move a plugin, from what was last fetched: no network.
+---@async
+---@param p pep.Plugin
+---@return pep.Update? update nil: up to date
+local function compare(p)
+  local look = git.look(p.path, p.version)
+  if not (look.rev and look.rev_to) or look.rev == look.rev_to then
+    log.debug('check', '%s: up to date at %s', p.name, look.rev or '?')
+    return nil
+  end
+  local count = git.run({ 'rev-list', '--count', look.rev .. '..' .. look.rev_to }, p.path)
+  local n = tonumber(vim.trim(count.stdout or '')) or 0
+  log.debug('check', '%s: %s -> %s, %d commits', p.name, look.rev, look.rev_to, n)
+  return { from = look.rev, to = look.rev_to, commits = n }
 end
 
 --- Fetch one plugin and read where an update would move it.
@@ -70,15 +143,7 @@ local function check_one(p)
     log.debug('check', '%s: fetch failed: %s', p.name, err)
     return nil, err ~= '' and err or ('git exited with ' .. r.code)
   end
-  local look = git.look(p.path, p.version)
-  if not (look.rev and look.rev_to) or look.rev == look.rev_to then
-    log.debug('check', '%s: up to date at %s', p.name, look.rev or '?')
-    return nil
-  end
-  local count = git.run({ 'rev-list', '--count', look.rev .. '..' .. look.rev_to }, p.path)
-  local n = tonumber(vim.trim(count.stdout or '')) or 0
-  log.debug('check', '%s: %s -> %s, %d commits', p.name, look.rev, look.rev_to, n)
-  return { from = look.rev, to = look.rev_to, commits = n }
+  return compare(p)
 end
 
 ---@class pep.CheckResult
@@ -111,25 +176,25 @@ local function summary(d)
   return table.concat(parts, ' · ')
 end
 
---- Check `names`, or every plugin, for updates. Framed by Checking and Checked, and
---- reported in one line; each failed fetch is reported with git's reason.
----@async
----@param found table<string, pep.Update> what checks have found so far, kept up to date
----@param names? string[]
+---@param plugins pep.Plugin[]
 ---@return pep.CheckResult
-local function check(found, names)
-  local plugins = checkable(names)
+local function nothing_yet(plugins)
+  local names = vim.tbl_map(function(p)
+    return p.name
+  end, plugins)
+  return { names = names, updates = {}, failed = {}, ms = 0 }
+end
+
+--- Run `one` for each plugin, a few at a time, and keep what it finds.
+---@async
+---@param found table<string, pep.Update>
+---@param plugins pep.Plugin[]
+---@param one async fun(p: pep.Plugin): pep.Update?, string?
+---@param after? fun(p: pep.Plugin, done: integer)
+---@return pep.CheckResult
+local function each(found, plugins, one, after)
   local start = vim.uv.hrtime()
-  local d = {
-    names = vim.tbl_map(function(p)
-      return p.name
-    end, plugins),
-    updates = {},
-    failed = {},
-    ms = 0,
-  }
-  log.debug('check', 'check %s, %d at a time', plugins, parallel)
-  events.emit('Checking', { names = d.names })
+  local d = nothing_yet(plugins)
   local slots = async.semaphore(parallel)
   local done = 0
   local tasks = {}
@@ -139,7 +204,7 @@ local function check(found, names)
       ---@async
       function()
         slots:acquire()
-        local ok, update, err = pcall(check_one, p)
+        local ok, update, err = pcall(one, p)
         slots:release()
         if not ok then
           error(update, 0)
@@ -149,8 +214,8 @@ local function check(found, names)
           found[p.name] = update
         end
         done = done + 1
-        if events.has('Progress') then
-          events.emit('Progress', { title = title, name = p.name, done = done, total = #plugins, status = 'running' })
+        if after then
+          after(p, done)
         end
       end
     )
@@ -159,13 +224,84 @@ local function check(found, names)
   while next_task() do
   end
   d.ms = (vim.uv.hrtime() - start) / 1e6
-  if events.has('Progress') then
-    events.emit('Progress', { title = title, done = done, total = #plugins, status = 'done' })
-  end
+  return d
+end
+
+--- The payload of Checked.
+---@param d pep.CheckResult
+---@param offline? boolean
+---@return table
+local function checked(d, offline)
   local updates = vim.tbl_keys(d.updates)
   table.sort(updates)
   log.debug('check', 'done in %.1fms: updates %s; failed %s', d.ms, updates, vim.tbl_keys(d.failed))
-  events.emit('Checked', { names = d.names, failed = vim.tbl_keys(d.failed), ms = d.ms, updates = updates })
+  return { names = d.names, failed = vim.tbl_keys(d.failed), ms = d.ms, updates = updates, offline = offline }
+end
+
+--- Compare every plugin, or `names`, with what was last fetched. It says nothing: only
+--- Checked tells that it is done.
+---@async
+---@param found table<string, pep.Update>
+---@param names? string[]
+---@return pep.CheckResult
+local function check_offline(found, names)
+  local plugins = checkable(names)
+  log.debug('check', 'compare %s offline, %d at a time', plugins, parallel)
+  local d = each(
+    found,
+    plugins,
+    ---@async
+    function(p)
+      -- After a fetch or an update of it that is under way, not from before that.
+      return async.with_repos(
+        { p.name },
+        ---@async
+        function()
+          return compare(p)
+        end
+      )
+    end
+  )
+  events.emit('Checked', checked(d, true))
+  return d
+end
+
+--- Check `names`, or every plugin, for updates. Framed by Checking and Checked, and
+--- reported in one line; each failed fetch is reported with git's reason. One of every
+--- plugin is a full check: the next is due an hour after it.
+---@async
+---@param found table<string, pep.Update> what checks have found so far, kept up to date
+---@param names? string[]
+---@param unasked? boolean when nothing could be fetched, say so once, not for each plugin
+---@return pep.CheckResult
+local function check(found, names, unasked)
+  local plugins = checkable(names)
+  local full = names == nil and #plugins > 0
+  -- Before it starts, so another Neovim does not start one too.
+  local now = os.time()
+  local before = full and keep_time(now) or 0
+  log.debug('check', 'check %s, %d at a time', plugins, parallel)
+  events.emit('Checking', { names = nothing_yet(plugins).names })
+  local d = each(found, plugins, check_one, function(p, done)
+    if events.has('Progress') then
+      events.emit('Progress', { title = title, name = p.name, done = done, total = #plugins, status = 'running' })
+    end
+  end)
+  if events.has('Progress') then
+    events.emit('Progress', { title = title, done = #plugins, total = #plugins, status = 'done' })
+  end
+  local none = #plugins > 0 and vim.tbl_count(d.failed) == #plugins
+  if full and none then
+    -- No network, most likely: that was no check, and the next open tries again.
+    keep_time(before, now)
+  end
+  events.emit('Checked', checked(d))
+  if none and unasked then
+    local name = d.names[1]
+    local why = vim.split(d.failed[name], '\n')[1]
+    events.report(('could not check for updates: %s'):format(why), vim.log.levels.WARN)
+    return d
+  end
   for name, err in vim.spairs(d.failed) do
     events.report(('could not fetch `%s`: %s'):format(name, err), vim.log.levels.WARN, name)
   end
@@ -173,8 +309,13 @@ local function check(found, names)
   return d
 end
 
+---@class pep.CheckOpts
+---@field offline? boolean compare with what was last fetched, without the network
+---@field due? boolean fetch only when the last full check is an hour old, else as `offline`
+
 ---@class pep.Api
----@field check? fun(names?: string[]): vim.async.Task<pep.CheckResult> check these plugins, or all, for updates
+---@field check? fun(names?: string[], opts?: pep.CheckOpts): vim.async.Task<pep.CheckResult> check these plugins, or
+---all, for updates
 ---@field updates? fun(): table<string, pep.Update> what checks found, by plugin name: those with updates. One the
 ---last check did not reach keeps what an earlier one said
 
@@ -183,12 +324,53 @@ end
 return function(me)
   ---@type table<string, pep.Update>
   local found = {}
+  local installing = false
+  local cloned ---@type integer? when a batch installed all there is: a first start
+  local due_task ---@type vim.async.Task?
+
+  -- Run inside the emit: what opens right after it must know.
+  me.defer(events.on('Installing', function()
+    installing = true
+  end))
+  me.defer(events.on('Installed', function(d)
+    installing = false
+    local all = checkable()
+    for _, p in ipairs(all) do
+      if not vim.list_contains(d.names, p.name) then
+        return
+      end
+    end
+    if #all > 0 then
+      cloned = os.time()
+      log.debug('check', 'all %d plugins were just cloned: that counts as a full check', #all)
+      me.task('keep the time', keep_time, cloned)
+    end
+  end))
+
+  ---@async
+  ---@return pep.CheckResult
+  local function check_due()
+    if installing or (cloned and not old(cloned)) or #checkable() == 0 then
+      return nothing_yet({})
+    elseif old(last_check(read_state())) then
+      return check(found, nil, true)
+    end
+    return check_offline(found)
+  end
 
   me.offer('updates', function()
     return found
   end)
-  me.offer('check', function(names)
-    return me.task('check', check, found, names)
+  me.offer('check', function(names, opts)
+    opts = opts or {}
+    if opts.due then
+      -- Opened again while it runs: that one will do.
+      if not due_task or due_task:completed() then
+        due_task = me.task('check', check_due)
+      end
+      return due_task
+    end
+    return me.task('check', opts.offline and check_offline or check, found, names)
   end)
   me.command('check', {
     ---@async
