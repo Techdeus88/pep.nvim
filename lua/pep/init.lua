@@ -61,8 +61,6 @@ M.default_opts = {
   disable_runtime = {
     'gzip',
     'tarPlugin',
-    '2html_plugin',
-    'tutor_mode_plugin',
     'zipPlugin',
   },
   module = true,
