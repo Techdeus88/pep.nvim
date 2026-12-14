@@ -17,6 +17,8 @@ pep.setup({
     },
   },
 })
+-- A second line in the log, to move between.
+require('pep.events').report('a line of its own')
 
 local co ---@type thread
 ---@param keys string

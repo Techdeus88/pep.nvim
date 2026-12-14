@@ -1,7 +1,8 @@
 -- pep's log: every report, on a line with the time to the millisecond, the ms since pep
 -- loaded, the level, and the plugin it is about, or `pep`. Each session that logs anything
--- has a file of its own in the log folder's pep/, named by when it started:
--- pep11-12-26-13:08.log. Lines collect while a writer task appends them, so a burst of
+-- has a file of its own in the log folder's pep/, named by when it started, so the names
+-- sort by time: pep-2026-12-11-130842.log. The newest M.keep are kept; making a new one
+-- deletes the oldest beyond that. Lines collect while a writer task appends them, so a burst of
 -- reports opens the file once, off the main loop's back.
 --
 -- With debug on, every step pep takes goes there too, from setup() until the last plugin
@@ -17,16 +18,39 @@ local M = {}
 
 M.dir = vim.fs.joinpath(vim.fn.stdpath('log') --[[@as string]], 'pep')
 
--- pep<dd-mm-yy-hh:mm>, from when pep loaded. Windows allows no `:` in a file name.
-local stem = vim.fs.joinpath(M.dir, 'pep' .. os.date(vim.fn.has('win32') == 1 and '%d-%m-%y-%H-%M' or '%d-%m-%y-%H:%M'))
+--- How many session files are kept, this session's among them.
+M.keep = 20
+
+-- pep-<yyyy-mm-dd-hhmmss>, from when pep loaded: sorts by time, and has no `:`, which
+-- Windows does not allow in a file name.
+local stem = vim.fs.joinpath(M.dir, 'pep-' .. os.date('%Y-%m-%d-%H%M%S'))
 
 --- This session's file. It is there once something is logged.
 M.path = stem .. '.log'
 
 local claimed = false
 
+--- Delete the oldest session files beyond M.keep, by when each was last written, so the
+--- files named the old way (pep11-12-26-13:08.log) go too. Never this session's.
+local function prune()
+  local files = {}
+  for name, kind in vim.fs.dir(M.dir) do
+    local path = vim.fs.joinpath(M.dir, name)
+    local st = kind == 'file' and name:match('^pep.*%.log$') and path ~= M.path and uv.fs_stat(path)
+    if st then
+      files[#files + 1] = { path = path, mtime = st.mtime.sec + st.mtime.nsec / 1e9 }
+    end
+  end
+  table.sort(files, function(a, b)
+    return a.mtime > b.mtime
+  end)
+  for i = math.max(M.keep, 1), #files do
+    os.remove(files[i].path)
+  end
+end
+
 --- Make this session's file, before its first line. Another session that started in the
---- same minute may have the name: then this one is `-2`, `-3` and so on.
+--- same second may have the name: then this one is `-2`, `-3` and so on.
 local function claim()
   if claimed then
     return
@@ -39,6 +63,7 @@ local function claim()
     if fd then
       uv.fs_close(fd)
       M.path = path
+      pcall(prune)
       return
     elseif code ~= 'EEXIST' then
       return

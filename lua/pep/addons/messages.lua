@@ -181,8 +181,33 @@ end
 ---@param opts pep.MessagesOpts
 return function(me, opts)
   opts = vim.tbl_extend('keep', opts, { level = levels.INFO, progress = true, history = 1000 })
+  -- The last `history` messages, in a ring: once it is full, the newest takes the place of
+  -- the oldest, at `first`, and nothing shifts.
   ---@type pep.Message[]
-  local log = {}
+  local ring = {}
+  local first = 1
+
+  ---@param m pep.Message
+  local function remember(m)
+    if opts.history < 1 then
+      return
+    elseif #ring < opts.history then
+      ring[#ring + 1] = m
+    else
+      ring[first] = m
+      first = first % #ring + 1
+    end
+  end
+
+  --- What is kept, oldest first.
+  ---@return pep.Message[]
+  local function kept()
+    local res = {}
+    for i = 0, #ring - 1 do
+      res[#res + 1] = ring[(first - 1 + i) % #ring + 1]
+    end
+    return res
+  end
   -- One queue for all of it, so it is kept in the order it happened.
   local queue = events.stream(vim.list_extend({ 'Progress' }, vim.tbl_keys(steps)))
 
@@ -231,10 +256,7 @@ return function(me, opts)
     end
     -- A progress counts up on one line; only how it ended is worth keeping.
     if m.kind ~= 'progress' or m.status ~= 'running' then
-      log[#log + 1] = m
-      if #log > opts.history then
-        table.remove(log, 1)
-      end
+      remember(m)
       if events.has('Message') then
         events.emit('Message', m)
       end
@@ -286,12 +308,10 @@ return function(me, opts)
       queue.push({ name, d, os.time() })
     end)
   end
-  me.offer('messages', function()
-    return log
-  end)
+  me.offer('messages', kept)
   me.command('messages', {
     run = function()
-      open(log)
+      open(kept())
     end,
   })
 

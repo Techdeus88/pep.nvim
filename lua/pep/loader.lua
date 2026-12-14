@@ -219,7 +219,9 @@ end
 ---@param path string
 ---@return boolean
 local function on_rtp(path)
-  return vim.list_contains(vim.opt.rtp:get() --[[@as string[] ]], path)
+  -- A search of the option's text: no list of every entry for each plugin that loads.
+  -- In the option a comma in a path is `\,`.
+  return (',' .. vim.o.runtimepath .. ','):find(',' .. path:gsub(',', '\\,') .. ',', 1, true) ~= nil
 end
 
 --- Whether any of the plugin/ or after/plugin/ files under `path` ran.
@@ -481,6 +483,12 @@ local function run(p, reason, retry)
     catch_up()
   end
   return true
+end
+
+--- How many plugins have loaded this session: each loaded plugin's `order` is at most this.
+---@return integer
+function M.loads()
+  return count
 end
 
 --- The plugin's load: the one under way, or a new one. The task ends with `loaded`, and

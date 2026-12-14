@@ -7,6 +7,7 @@
 --   ':Cmd'        an Ex command the plugin defines, once it can load
 --   function(p)   Lua, in a task: it may await whatever it likes
 --   function(p, done)  the callback form, ended by done(ok?, msg?) or the timeout
+--   { ... }       a list of those, run in order; the first that fails ends it
 --
 -- Two run at once (M.at_once); the rest wait their turn. A shell build is a process group
 -- of its own, which quitting kills whole: the build reruns at the next start.
@@ -294,6 +295,17 @@ local function function_build(p, fn)
   return not ok and tostring(err) or nil
 end
 
+-- A `:Cmd` build of a plugin `cond` turned off: it cannot run, and has not failed. Its
+-- marker stays, so turning the plugin on (pep.enable()) runs the build then.
+local OFF = {}
+
+--- The steps of a build: a list as it is, anything else as a list of one.
+---@param b pep.Build
+---@return (string|function)[]
+function M.steps(b)
+  return type(b) == 'table' and b or { b }
+end
+
 --- Whether `cmd` runs something real: a command Neovim knows that is not pep's stub
 --- for a `cmd` trigger, which would load the plugin and wait for this very build.
 ---@param cmd string
@@ -328,7 +340,7 @@ end
 ---@async
 ---@param p pep.Plugin
 ---@param cmd string
----@return string? err
+---@return string|table? err OFF: the plugin is off, and the build waits until it is on
 local function cmd_build(p, cmd)
   log.debug('build', '%s: :%s once Neovim has started and the plugin is armed', p.name, cmd)
   async.entered(false)
@@ -338,7 +350,7 @@ local function cmd_build(p, cmd)
     end)
   end
   if p.state == 'disabled' then
-    return 'the plugin is disabled'
+    return OFF
   end
   local loader = require('pep.loader')
   if p.state ~= 'loaded' then
@@ -402,19 +414,27 @@ end
 ---@param p pep.Plugin
 ---@param opts { when_ui?: boolean }
 local function run(p, opts)
-  local b = assert(p.data.build, 'no build')
+  local steps = M.steps(assert(p.data.build, 'no build'))
+  local lua = vim.iter(steps):any(function(b)
+    return type(b) == 'function'
+  end)
   log.debug(
     'build',
     '%s: build %s%s',
     p.name,
-    type(b) == 'string' and b or 'function',
+    table.concat(
+      vim.tbl_map(function(b)
+        return type(b) == 'string' and b or 'function'
+      end, steps),
+      ', '
+    ),
     opts.when_ui and ', once the UI is up' or ''
   )
   if opts.when_ui and vim.v.vim_did_enter == 0 then
     -- Once the UI is up, so Neovim draws before a build that holds it.
     async.entered(require('pep').ui_coming())
     async.tick()
-  elseif type(b) == 'function' then
+  elseif lua then
     -- A Lua build borrows the runtimepath; during startup Neovim would source the
     -- plugin/ files of whatever is on it. Shell builds touch nothing, so they start now.
     async.entered(false)
@@ -425,18 +445,37 @@ local function run(p, opts)
   local ok, err, output = pcall(
     ---@async
     function()
-      if type(b) == 'function' then
-        return in_slot(p.name, function_build, p, b)
-      elseif b:sub(1, 1) == ':' then
-        -- Takes a slot only to run the command: before, it may wait for its plugin to load.
-        return cmd_build(p, b:sub(2))
+      local said = {}
+      for _, b in ipairs(steps) do
+        local err, out
+        if type(b) == 'function' then
+          err = in_slot(p.name, function_build, p, b)
+        elseif b:sub(1, 1) == ':' then
+          -- Takes a slot only to run the command: before, it may wait for its plugin to load.
+          err = cmd_build(p, b:sub(2))
+        else
+          err, out = in_slot(p.name, shell_build, p, b)
+        end
+        if out and out ~= '' then
+          said[#said + 1] = out
+        end
+        if err then
+          return err, table.concat(said, '\n')
+        end
       end
-      return in_slot(p.name, shell_build, p, b)
+      return nil, table.concat(said, '\n')
     end
   )
   async.main()
+  if ok and err == OFF then
+    log.debug('build', '%s: off; its build runs once it is turned on', p.name)
+    if p.activity == 'building' then
+      state.activity(p, nil)
+    end
+    return
+  end
   if ok then
-    finish(p, start, err, output)
+    finish(p, start, err --[[@as string?]], output)
   else
     finish(p, start, tostring(err))
   end

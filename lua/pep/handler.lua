@@ -8,6 +8,7 @@
 local async = require('pep.async')
 local events = require('pep.events')
 local spec = require('pep.spec')
+local state = require('pep.state')
 local log = require('pep.log')
 
 local api, uv = vim.api, vim.uv
@@ -298,13 +299,27 @@ function M.catch_up()
   end
 end
 
+--- Whether a plugin that loaded since `before` (a loader.loads() count) has ftdetect
+--- scripts: only those folders are looked in, not the whole runtimepath.
+---@param before integer
+---@return boolean
+local function new_ftdetect(before)
+  for _, p in ipairs(state.list) do
+    local path = p.order and p.order > before and (p.path or p.dir)
+    if path and #vim.fn.glob(path .. '/ftdetect/*.{vim,lua}', false, true) > 0 then
+      return true
+    end
+  end
+  return false
+end
+
 --- A plugin loaded after a buffer got its filetype may bring ftdetect scripts and
 --- ftplugin, indent and syntax files. Detect again if ftdetect scripts appeared, then
 --- run the runtime's own FileType groups for every buffer of that filetype.
 ---@param ft string
----@param ftdetect_before string[]
-local function refresh_filetype(ft, ftdetect_before)
-  local detect = #api.nvim_get_runtime_file('ftdetect/*.{vim,lua}', true) ~= #ftdetect_before
+---@param loads_before integer loader.loads() before the plugins loaded
+local function refresh_filetype(ft, loads_before)
+  local detect = new_ftdetect(loads_before)
   for _, buf in ipairs(api.nvim_list_bufs()) do
     if api.nvim_buf_is_loaded(buf) then
       api.nvim_buf_call(buf, function()
@@ -330,11 +345,11 @@ local function on_event(key, args)
   end
   local event = args.event
   local seen = autocmd_ids(event)
-  local ftdetect = event == 'FileType' and api.nvim_get_runtime_file('ftdetect/*.{vim,lua}', true)
+  local loads = event == 'FileType' and require('pep.loader').loads()
   fire_all(ordered(a.plugins), 'event ' .. key, function()
     replay_event(event, args, seen)
-    if ftdetect then
-      refresh_filetype(args.match, ftdetect)
+    if loads then
+      refresh_filetype(args.match, loads)
     end
   end)
 end

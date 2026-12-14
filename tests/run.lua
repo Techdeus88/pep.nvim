@@ -59,6 +59,10 @@ end })]],
   ['opy'] = {
     ['plugin/opy.lua'] = "vim.keymap.set('o', 'L', '$')",
   },
+  -- Brings a filetype of its own, for buffers opened before it loads.
+  ['detecty'] = {
+    ['ftdetect/detecty.lua'] = "vim.filetype.add({ extension = { dty = 'detecty' } })",
+  },
   ['delta.nvim'] = {
     ['lua/delta.lua'] = 'return { hit = function() vim.g.delta_hit = (vim.g.delta_hit or 0) + 1 end }',
     ['plugin/delta.lua'] = "vim.keymap.set('n', 'gD', function() vim.g.delta_own = (vim.g.delta_own or 0) + 1 end)",

@@ -131,6 +131,12 @@ local function wrap()
       return c[1]
     end, chunks))
     local title, done, total, name = text:match('^(.-) %((%d+)/(%d+)%)%s*%-?%s*(.*)$')
+    -- vim.pack reports each plugin as it ends, and holds PackChanged for the whole batch:
+    -- from its report on, a plugin is done installing, and leaves `installing` for its row.
+    local ended = adding and title and title:find('^Installing') and state.plugins[name]
+    if ended and ended.activity == 'installing' then
+      state.activity(ended, nil)
+    end
     local taken = events.hand('Said', {
       kind = 'progress',
       msg = text,
@@ -1136,15 +1142,6 @@ api.nvim_create_autocmd('PackChangedPre', {
     end
   end,
 })
-
--- vim.pack reports each plugin as it ends, and holds PackChanged for the whole batch:
--- from its report on, a plugin is done installing, and leaves `installing` for its row.
-events.on('Progress', function(d)
-  local p = adding and d.name and d.title and d.title:find('^Installing') and state.plugins[d.name]
-  if p and p.activity == 'installing' then
-    state.activity(p, nil)
-  end
-end)
 
 -- vim.pack says it is done applying a tick late, after its last PackChanged.
 api.nvim_create_autocmd('Progress', {

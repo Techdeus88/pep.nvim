@@ -23,7 +23,7 @@ local log = require('pep.log')
 ---@field cmd? string|string[]
 ---@field keys? string|(string|pep.Key)[]
 ---@field init? fun(p: pep.Plugin) every startup, before the plugin loads
----@field build? string|fun(p: pep.Plugin, done?: fun(ok: boolean, msg?: string)) after install and update
+---@field build? pep.Build after install and update
 ---@field opts? false|table|fun(p: pep.Plugin, opts: table): table?
 ---@field main? string module whose setup() gets opts; guessed from the name
 ---@field config? boolean|fun(p: pep.Plugin, opts: table) replaces the default setup(opts) call; false: no call
@@ -41,6 +41,9 @@ local log = require('pep.log')
 ---@field tag? string becomes version
 ---@field branch? string becomes version
 ---@field lazy? boolean lazy.nvim's: false is load = 'now', true is load = 'trigger'
+
+---@alias pep.BuildStep string|fun(p: pep.Plugin, done?: fun(ok: boolean, msg?: string))
+---@alias pep.Build pep.BuildStep|pep.BuildStep[] one, or several run in order
 
 ---@alias pep.Origin { file: string, index?: integer }
 
@@ -104,22 +107,11 @@ end
 
 --- `owner/repo` becomes a GitHub URL; anything else is a src as-is, a relative
 --- path like `./repo` or `../repo` included.
----@param type? string 'github', 'gitlab' or 'codeberg'; default: 'github'
 ---@param src string
 ---@return string
-local function expand(src, type)
-  type = type or 'github'
-  assert(
-    type == nil or type == 'github' or type == 'gitlab' or type == 'codeberg',
-    'type must be github, gitlab or codeberg'
-  )
-  local src_opts = {
-    codeberg = 'https://codeberg.org/',
-    gitlab = 'https://gitlab.com/',
-    github = 'https://github.com/',
-  }
+local function expand(src)
   if src:find('^[%w_.-]+/[%w_.-]+$') and not src:find('^%.%.?/') then
-    return src_opts[type] .. src
+    return 'https://github.com/' .. src
   end
   return src
 end
@@ -398,6 +390,55 @@ local function resolve_load(data, dep_only, notes)
   return load, when, very_lazy and when == 'trigger'
 end
 
+--- Drop the `keys` that name no key, each with a note: handler.lua would skip them
+--- without a word. A key is its lhs, or a table with the lhs first.
+---@param data table the plugin's `data`, a copy of its own
+---@param notes string[]
+local function check_keys(data, notes)
+  local keys = data.keys
+  if keys == nil or keys == false then
+    return
+  end
+  local good = {}
+  for _, k in ipairs(type(keys) == 'table' and keys or { keys }) do
+    if (type(k) == 'string' and k ~= '') or (type(k) == 'table' and type(k[1]) == 'string' and k[1] ~= '') then
+      good[#good + 1] = k
+    else
+      notes[#notes + 1] = ('`keys` takes an lhs or { lhs, rhs?, mode = ... }, got %s: skipped'):format(
+        vim.inspect(k, { newline = ' ', indent = '' })
+      )
+    end
+  end
+  if type(keys) == 'table' then
+    -- Only the list part is read: options beside it belong inside one key's table.
+    local extra = vim.tbl_filter(function(name)
+      return type(name) ~= 'number'
+    end, vim.tbl_keys(keys))
+    if #extra > 0 then
+      table.sort(extra, function(a, b)
+        return tostring(a) < tostring(b)
+      end)
+      local msg = '`keys` is a list of keys; %s beside them is ignored: put it in a key, { lhs, %s = ... }'
+      notes[#notes + 1] = msg:format(table.concat(vim.tbl_map(tostring, extra), ', '), tostring(extra[1]))
+    end
+  end
+  data.keys = good
+end
+
+--- Whether `b` is a build pep can run: a non-empty command, a function, or a non-empty
+--- list of those.
+---@param b any
+---@return boolean
+local function good_build(b)
+  local function step(x)
+    return type(x) == 'function' or (type(x) == 'string' and vim.trim(x) ~= '' and x ~= ':')
+  end
+  if type(b) == 'table' then
+    return vim.islist(b) and #b > 0 and vim.iter(b):all(step)
+  end
+  return step(b)
+end
+
 ---@param p table
 ---@param spec vim.pack.Spec
 ---@param origin pep.Origin
@@ -413,6 +454,13 @@ local function fill(p, spec, origin, dep_only, notes)
   end
   p.dir = dir and vim.fs.normalize(vim.fs.abspath(dir)) or nil
   p.dep_only = dep_only or nil
+  if p.data.build ~= nil and not good_build(p.data.build) then
+    notes[#notes + 1] = ('`build` takes a command, a function or a list of them, got %s: it has no build'):format(
+      vim.inspect(p.data.build, { newline = ' ', indent = '' })
+    )
+    p.data.build = nil
+  end
+  check_keys(p.data, notes)
   local very_lazy
   p.load, p.when, very_lazy = resolve_load(p.data, dep_only, notes)
   p.very_lazy = very_lazy or nil
