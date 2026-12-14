@@ -4,6 +4,8 @@
 -- that took beside the slowest. While pep works on it a word says with what, and the last two
 -- how far that is: always a bar, and a percent where that is known.
 --
+-- The first line says which of them show, and how many those are: all, or one of `filters`.
+--
 -- Open, its details hang below it: what pep does with it step by step, and where it is from.
 
 local cells = require('pep.addons.ui.cells')
@@ -66,6 +68,7 @@ end
 --- change as it loads, so rows stay put.
 ---@param list pep.Plugin[]
 ---@return pep.Plugin[]
+---@return table<string, integer> at by name: with what it loads, as `place`
 function M.sorted(list)
   local at, by_name, index = {}, {}, {}
   for i, p in ipairs(list) do
@@ -96,8 +99,63 @@ function M.sorted(list)
     end
     return index[a.name] < index[b.name]
   end)
-  return res
+  return res, at
 end
+
+-- Filters ---------------------------------------------------------------------
+
+---@class pep.ui.Filter
+---@field name string
+---@field none string what it says when it has none
+---@field has fun(p: pep.Plugin, at: integer): boolean at: with what it loads, as `place`
+
+-- What the Plugins view shows, in the order you go through them. Now, Later, Trigger and Off
+-- have each plugin once: one only others need is with the first that does.
+---@type pep.ui.Filter[]
+M.filters = {
+  {
+    name = 'All',
+    none = 'No plugins yet: your specs list none.',
+    has = function()
+      return true
+    end,
+  },
+  {
+    name = 'Waiting',
+    none = 'None waits: all that are on have loaded.',
+    has = function(p)
+      return p.state ~= 'loaded' and p.state ~= 'disabled'
+    end,
+  },
+  {
+    name = 'Off',
+    none = 'None is off.',
+    has = function(p)
+      return p.state == 'disabled'
+    end,
+  },
+  {
+    name = 'Now',
+    none = 'None loads at startup.',
+    has = function(p, at)
+      return p.state ~= 'disabled' and at == place.now
+    end,
+  },
+  {
+    name = 'Later',
+    none = 'None loads right after startup.',
+    has = function(p, at)
+      return p.state ~= 'disabled' and at == place.later
+    end,
+  },
+  {
+    name = 'Trigger',
+    none = 'None waits for a trigger.',
+    has = function(p, at)
+      return p.state ~= 'disabled' and at ~= place.now and at ~= place.later
+    end,
+  },
+}
 
 -- Columns -----------------------------------------------------------------------
 
@@ -182,7 +240,7 @@ local function loads(p, needed_by)
     return { { line, 'PepFailed' } }
   elseif p.state == 'disabled' then
     if p.reason == 'cond' then
-      return { { 'cond is false', 'PepCond' }, { ' · installed, l loads it', 'PepDim' } }
+      return { { 'cond is false', 'PepCond' }, { ' · installed, L loads it', 'PepDim' } }
     elseif p.reason == 'unneeded' then
       -- Only plugins that are off need it: its icon says so.
       return {}
@@ -442,17 +500,32 @@ end
 
 -- The view ----------------------------------------------------------------------
 
---- How many are in each state, and what pep is doing as a whole.
----@param list pep.Plugin[]
+--- Which plugins show and how many, how many are in each state, and what pep is doing as a
+--- whole.
+---@param filter pep.ui.Filter
+---@param shown integer
+---@param list pep.Plugin[] all of them
 ---@param updates table<string, pep.Update>
 ---@return pep.Row
-local function summary(list, updates)
+local function summary(filter, shown, list, updates)
   local n = {} ---@type table<string, integer>
   for _, p in ipairs(list) do
     local key = p.state == 'registered' and 'pending' or p.state
     n[key] = (n[key] or 0) + 1
   end
-  local row = { { '   ' } } ---@type pep.Row
+  -- Between the keys that change it, and always as wide, so what follows stays put.
+  local widest = #'Waiting ' + #tostring(#list)
+  ---@type pep.Row
+  local row = {
+    { '   ' },
+    { 'h ', 'PepUpdate' },
+    { '‹ ', 'PepDim' },
+    { filter.name .. ' ', 'PepSection' },
+    { tostring(shown), 'PepName' },
+    { ' ›', 'PepDim' },
+    { ' l', 'PepUpdate' },
+    { (' '):rep(widest - #filter.name - 1 - #tostring(shown) + 3) },
+  }
   local function add(count, icon, word, hl)
     if count and count > 0 then
       row[#row + 1] = { icon .. ' ', hl }
@@ -491,16 +564,20 @@ end
 function M.rows(ctx)
   local width = ctx.width
   local pep = require('pep')
-  local list = M.sorted(pep.plugins())
+  local all, at = M.sorted(pep.plugins())
   local updates = pep.updates and pep.updates() or {}
-  local rows = { summary(list, updates) }
+  local filter = M.filters[ctx.filter]
+  local list = vim.tbl_filter(function(p)
+    return filter.has(p, at[p.name])
+  end, all)
+  local rows = { summary(filter, #list, all, updates) }
   if #list == 0 then
-    rows[2] = { { '   No plugins yet: your specs list none.', 'PepDim' } }
+    rows[2] = { { '   ' .. (#all == 0 and M.filters[1].none or filter.none), 'PepDim' } }
     return rows
   end
 
   local slowest, needed_by = 0, {}
-  for _, p in ipairs(list) do
+  for _, p in ipairs(all) do
     slowest = math.max(slowest, p.load_ms or 0)
     for _, name in ipairs(p.state ~= 'disabled' and p.deps or {}) do
       needed_by[name] = needed_by[name] or {}

@@ -8,10 +8,13 @@
 --                    plugins behind a trigger, a group of triggers; in Profile, a plugin's
 --                    options, what vim.pack says of it and its spec, or pep's own
 --   The cursor rests on plugins, triggers and log lines, and passes by the rest.
---   In Plugins, on the plugins you selected, or else the one under the cursor:
+--   In Plugins:
+--   h  l             show other plugins: all, those waiting, off, or loaded now, later or by a
+--                    trigger. What you selected and no longer see is not selected any more
+--   On the plugins you selected, or else the one under the cursor:
 --   <Space>          select it, or deselect it; in visual mode, all of those
 --   a                select all, or none               <Esc>  select none
---   l  load    u  update    c  check for updates    d  delete, after a yes
+--   L  load    u  update    c  check for updates    d  delete, after a yes
 --   i  get its info from vim.pack: branches, tags, where an update goes (in its details)
 --   U  update every plugin    C  check every plugin    I  get the info of every plugin
 --
@@ -120,6 +123,7 @@ function M.open(me, enter, spans)
     require('pep.addons.ui.logs'),
   }
   local tab = 1
+  local filter = 1 -- which of the Plugins view's filters is on
   local selected = {} ---@type table<string, true> by name
   local at = {} ---@type table<integer, pep.Row> line -> the row on it
   local opened = {} ---@type table<string, boolean> row -> whether <Enter> opened or closed it
@@ -213,7 +217,7 @@ function M.open(me, enter, spans)
     return {
       { '<space>', 'select' },
       { '<enter>', 'details' },
-      { 'l', 'load' },
+      { 'L', 'load' },
       { 'u/U', 'update' },
       { 'c/C', 'check' },
       { 'i/I', 'get' },
@@ -436,11 +440,22 @@ function M.open(me, enter, spans)
     local rows = views[tab].rows({
       width = width,
       selected = selected,
+      filter = filter,
       open = opened,
       at = commit_names,
       spans = spans,
       pack = pack_data,
     })
+    if tab == 1 and next(selected) then
+      -- Keys act on what you see: one the filter leaves out, or that left it, is let go.
+      local seen = {}
+      for _, row in ipairs(rows) do
+        if row.head then
+          seen[row.plugin.name] = selected[row.plugin.name]
+        end
+      end
+      selected = seen
+    end
     own_line = not draw_bar()
     if own_line then
       local row = keys(width) ---@type pep.Row
@@ -764,6 +779,22 @@ function M.open(me, enter, spans)
     end, mode)
   end
 
+  for lhs, by in pairs({ h = -1, l = 1 }) do
+    map(lhs, by > 0 and 'show the next of the filters' or 'show the one before', function()
+      if tab ~= 1 then
+        -- Left and right, as anywhere.
+        return vim.cmd.normal({ vim.v.count1 .. lhs, bang = true })
+      end
+      filter = (filter - 1 + by) % #views[1].filters + 1
+      places[1] = first
+      draw()
+      api.nvim_win_call(win, function()
+        vim.fn.winrestview({ topline = 1 })
+      end)
+      draw_keys()
+    end)
+  end
+
   map_rows('<Space>', 'select the plugin, or deselect it', function()
     local line = api.nvim_win_get_cursor(win)[1]
     local p = at[line] and at[line].plugin
@@ -812,7 +843,7 @@ function M.open(me, enter, spans)
     draw()
   end)
 
-  for lhs, sub in pairs({ c = 'check', i = 'get', l = 'load', u = 'update', d = 'del' }) do
+  for lhs, sub in pairs({ c = 'check', i = 'get', L = 'load', u = 'update', d = 'del' }) do
     map_rows(lhs, sub, function()
       local names = chosen()
       -- With no names these would be about every plugin.

@@ -2,11 +2,13 @@
 --   ▾ Startup                    96.4ms  0         20ms      40ms      60ms      80ms
 --     · before pep               31.0ms  ━━━━━━━━━━━━━━━━
 --   ▸ ✦ pep.nvim                  6.2ms                  ━━╸  ┊         ━╸
---       specs                     2.1ms                  ━━   ┊         ┊
---   ▸ ● flash.nvim                3.4ms                  ┊    ━━━╸      ┊
+--     specs                       2.1ms                  ━━   ┊         ┊
+--   ▾ now 1                       4.0ms                  ┊    ━━━━      ┊
+--     ▸ ● flash.nvim              3.4ms                  ┊    ━━━╸      ┊
 -- A bar is when it ran and how long, its colors the parts of a load: init, packadd, opts,
--- config, after. pep's own phases are what it did around those, and ƒ is a function you gave
--- pep.now() or pep.later(). What ran after startup has an axis of its own for each time.
+-- config, after. ƒ is a function you gave pep.now() or pep.later(). Below each of pep's phases
+-- is what ran in it: init hooks under init, what loads at startup under now. What ran after
+-- startup has an axis of its own for each time.
 --
 -- Open, a plugin shows what it was given beside its own defaults, what vim.pack says of it,
 -- and its spec; pep's row shows the same of pep.
@@ -354,7 +356,8 @@ end
 ---@field from integer hrtime it is sorted by
 ---@field ms number
 ---@field ms_hl? string
----@field sheet? fun(ctx: pep.Ctx): pep.Row[]
+---@field sheet? fun(ctx: pep.Ctx): pep.Row[] what <Enter> opens below it
+---@field within? pep.ui.Bar[] of a phase: what ran in it, below it until you close that
 
 --- When something began, from when Neovim started.
 ---@param ns number
@@ -382,60 +385,114 @@ local function cause(burst)
   return 'pep'
 end
 
---- A burst's rows but for its heading, in the order they began.
----@param burst pep.ui.Burst
----@param id string the burst's
----@return pep.ui.Bar[]
-local function bars(burst, id)
-  local list, of, phases, rest = {}, {}, {}, {} ---@type pep.ui.Bar[], table<pep.Plugin, pep.ui.Bar>
-  for i, s in ipairs(burst.spans) do
-    local ms = (s.to - s.from) / 1e6
-    table.insert(s.kind == 'phase' and phases or rest, s)
-    local p = s.plugin
-    if p and of[p] then
-      local bar = of[p]
-      table.insert(bar.spans, s)
-      bar.ms = bar.ms + ms
-      -- By its load, where its init ran long before that.
-      bar.from = s.name == 'packadd' and s.from or bar.from
-    elseif p then
-      local icon, _, hl = plugins.status(p)
-      local bar ---@type pep.ui.Bar
-      bar = {
-        id = id .. '/' .. p.name,
-        icon = icon,
-        icon_hl = hl,
-        name = p.name,
-        name_hl = p.state == 'failed' and 'PepFailed' or p.state == 'loaded' and 'PepName' or 'PepNameWaiting',
-        spans = { s },
-        from = s.from,
-        ms = ms,
-        sheet = function(ctx)
-          return plugin_sheet(p, bar.spans, bar.id, ctx)
-        end,
-      }
-      of[p], list[#list + 1] = bar, bar
-    else
-      local run = s.kind == 'run'
-      list[#list + 1] = {
-        id = ('%s/%s %d'):format(id, s.kind, i),
-        icon = run and 'ƒ' or ' ',
-        icon_hl = 'PepSpanRun',
-        name = s.name,
-        name_hl = not s.ok and 'PepFailed' or run and 'PepNameWaiting' or 'PepText',
-        spans = { s },
-        from = s.from,
-        ms = ms,
-        ms_hl = not run and 'PepDim' or nil,
-      }
-    end
-  end
+---@param list pep.ui.Bar[]
+local function in_order(list)
   table.sort(list, function(a, b)
     if a.from ~= b.from then
       return a.from < b.from
     end
     return a.id < b.id
   end)
+end
+
+--- A burst's rows but for its heading, in the order they began: each phase with what ran in
+--- it, and what ran in none.
+---@param burst pep.ui.Burst
+---@param id string the burst's
+---@return pep.ui.Bar[]
+local function bars(burst, id)
+  local list, phases, rest = {}, {}, {} ---@type pep.ui.Bar[], pep.ui.Span[], pep.ui.Span[]
+  local groups = {} ---@type table<pep.ui.Span, pep.ui.Bar> phase -> its row
+  local loads = {} ---@type table<pep.Plugin, { from?: integer, spans: pep.ui.Span[] }>
+  for _, s in ipairs(burst.spans) do
+    table.insert(s.kind == 'phase' and phases or rest, s)
+    if s.kind == 'phase' then
+      -- By when it began: the number of spans before it grows, as a phase is told of at its end.
+      local bar = {
+        id = ('%s/%s %d'):format(id, s.name, s.from),
+        icon = '',
+        icon_hl = 'PepText',
+        name = s.name,
+        name_hl = 'PepText',
+        spans = { s },
+        from = s.from,
+        ms = (s.to - s.from) / 1e6,
+        ms_hl = 'PepDim',
+        within = {},
+      }
+      groups[s], list[#list + 1] = bar, bar
+    elseif s.plugin then
+      local load = loads[s.plugin] or { spans = {} }
+      loads[s.plugin] = load
+      load.from = load.from or s.name == 'packadd' and s.from or nil
+      table.insert(load.spans, s)
+    end
+  end
+
+  --- The rows what began at `from` goes among: those of the shortest phase that ran then.
+  ---@param from integer
+  ---@return pep.ui.Bar[] rows, string id what their ids begin with
+  local function home(from)
+    local best ---@type pep.ui.Span?
+    for _, s in ipairs(phases) do
+      if s.from <= from and from <= s.to and (not best or s.to - s.from < best.to - best.from) then
+        best = s
+      end
+    end
+    if best then
+      return groups[best].within, groups[best].id
+    end
+    return list, id
+  end
+
+  local of = {} ---@type table<string, pep.ui.Bar>
+  for _, s in ipairs(rest) do
+    local p, ms = s.plugin, (s.to - s.from) / 1e6
+    if p then
+      -- Its load stays in one piece, where a config that waits outlives the phase; its init
+      -- ran on its own, long before.
+      local from = s.name ~= 'init' and loads[p].from or s.from
+      local rows, below = home(from)
+      local key = below .. '/' .. p.name
+      local bar = of[key]
+      if bar then
+        table.insert(bar.spans, s)
+        bar.ms, bar.from = bar.ms + ms, s.name == 'packadd' and from or bar.from
+      else
+        local icon, _, hl = plugins.status(p)
+        bar = {
+          id = key,
+          icon = icon,
+          icon_hl = hl,
+          name = p.name,
+          name_hl = p.state == 'failed' and 'PepFailed' or p.state == 'loaded' and 'PepName' or 'PepNameWaiting',
+          spans = { s },
+          from = from,
+          ms = ms,
+          sheet = function(ctx)
+            return plugin_sheet(p, loads[p].spans, key, ctx)
+          end,
+        }
+        of[key], rows[#rows + 1] = bar, bar
+      end
+    else
+      local rows, below = home(s.from)
+      rows[#rows + 1] = {
+        id = ('%s/%s %d'):format(below, s.kind, s.from),
+        icon = 'ƒ',
+        icon_hl = 'PepSpanRun',
+        name = s.name,
+        name_hl = s.ok and 'PepNameWaiting' or 'PepFailed',
+        spans = { s },
+        from = s.from,
+        ms = ms,
+      }
+    end
+  end
+  in_order(list)
+  for _, bar in pairs(groups) do
+    in_order(bar.within)
+  end
 
   -- pep's own work comes before its phases: those, less what ran in them of yours.
   if #phases > 0 then
@@ -553,22 +610,40 @@ function M.rows(ctx)
         { cells.fit(plugins.ms(ms), 9, true) .. '  ', 'PepText' },
         unpack(timeline.labels(axis)),
       }
-      for _, bar in ipairs(open and bars(burst, id) or {}) do
-        local shown = bar.sheet and ctx.open[bar.id] == true
-        rows[#rows + 1] = {
-          id = bar.id,
-          fold = bar.sheet and bar.id or nil,
-          open = shown,
-          { bar.sheet and (shown and ' ▾ ' or ' ▸ ') or '   ', 'PepDim' },
-          { bar.icon .. ' ', bar.icon_hl },
-          { cells.fit(bar.name, label - 5), bar.name_hl },
-          { cells.fit(plugins.ms(bar.ms), 9, true) .. '  ', bar.ms_hl or plugins.speed(bar.ms) },
-          unpack(timeline.bar(axis, bar.spans, color)),
-        }
-        if shown then
-          vim.list_extend(rows, bar.sheet(ctx))
+
+      ---@param list pep.ui.Bar[]
+      ---@param indent integer
+      local function add(list, indent)
+        for _, bar in ipairs(list) do
+          local group = bar.within and #bar.within > 0
+          local folds = group or bar.sheet ~= nil
+          -- A phase is open until you close it, as its burst is; a plugin, once you open it.
+          local shown = folds and (ctx.open[bar.id] == true or group and ctx.open[bar.id] == nil)
+          local hl = group and 'PepSection' or 'PepDim'
+          local row = { ---@type pep.Row
+            id = bar.id,
+            fold = folds and bar.id or nil,
+            open = shown,
+            { (' '):rep(indent) .. (folds and (shown and ' ▾ ' or ' ▸ ') or '   '), hl },
+            { bar.icon ~= '' and bar.icon .. ' ' or '', bar.icon_hl },
+          }
+          if group then
+            row[#row + 1] = { bar.name .. ' ', 'PepSection' }
+            row[#row + 1] = { cells.fit(tostring(#bar.within), label - cells.width(row)), 'PepDim' }
+          else
+            row[#row + 1] = { cells.fit(bar.name, label - cells.width(row)), bar.name_hl }
+          end
+          row[#row + 1] = { cells.fit(plugins.ms(bar.ms), 9, true) .. '  ', bar.ms_hl or plugins.speed(bar.ms) }
+          vim.list_extend(row, timeline.bar(axis, bar.spans, color))
+          rows[#rows + 1] = row
+          if shown and group then
+            add(bar.within, indent + 2)
+          elseif shown then
+            vim.list_extend(rows, bar.sheet(ctx))
+          end
         end
       end
+      add(open and bars(burst, id) or {}, 0)
     end
   end
   return rows

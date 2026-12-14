@@ -105,7 +105,7 @@ H.after_startup(function()
 
   -- Keys work on the plugin from its details too; <Enter> there closes them.
   H.press('3j')
-  H.press('l')
+  H.press('L')
   shows('● gamma')
   H.eq(find('load:'):match('#%d+'), '#' .. gamma.order, 'its place in the load order')
   H.press('<CR>')
@@ -137,7 +137,7 @@ H.after_startup(function()
 
   -- The keys: below the bar where that is too narrow (as you scroll: ui_keys.lua).
   H.eq(
-    lines()[1]:find('^ <space> select  <enter> details  l load  u/U update  c/C check  i/I get  d delete') ~= nil,
+    lines()[1]:find('^ <space> select  <enter> details  L load  u/U update  c/C check  i/I get  d delete') ~= nil,
     true,
     'keys'
   )

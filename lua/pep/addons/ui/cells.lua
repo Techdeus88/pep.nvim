@@ -15,6 +15,7 @@ local M = {}
 ---@class pep.Ctx what a view draws from
 ---@field width integer the window's
 ---@field selected table<string, true> plugins, by name
+---@field filter integer which of the Plugins view's filters is on
 ---@field open table<string, boolean> what <Enter> opened or closed, by id
 ---@field at fun(p: pep.Plugin): pep.At? what its commit is called; nil while git is asked
 ---@field spans pep.ui.Span[] what ran, since the add-on came on

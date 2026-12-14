@@ -165,35 +165,57 @@ H.after_startup(function()
     return vim.api.nvim_win_get_height(0) > 60
   end, 'it to grow')
 
-  -- The waterfall: in the order it ran, each bar where that was.
-  local order = {}
-  for _, name in ipairs({
-    'before pep',
-    '✦ pep.nvim',
-    'specs',
-    'init ',
-    'now ',
-    '● tuned',
-    '● alpha.nvim',
-    'ƒ ui_profile',
-  }) do
-    order[#order + 1] = select(2, find('   ' .. name)) or select(2, find(name)) or name
+  -- The waterfall: in the order it ran, each phase with what ran in it.
+  local shown = {}
+  for _, line in ipairs(lines()) do
+    shown[#shown + 1] = line:match('^(.-)%s+[%d.]+m?s  ')
   end
-  local sorted = vim.deepcopy(order)
-  table.sort(sorted)
-  H.eq(order, sorted, 'from first to last\n' .. table.concat(lines(), '\n'))
+  H.eq(vim.list_slice(shown, #shown - 10), {
+    ' ▾ Startup',
+    '   · before pep',
+    ' ▸ ✦ pep.nvim',
+    '   specs',
+    '   install',
+    ' ▾ init 1',
+    '   ▸ ● alpha.nvim',
+    ' ▾ now 3',
+    '   ▸ ● tuned',
+    '   ▸ ● alpha.nvim',
+    '     ƒ ui_profile.lua:23',
+  }, 'from first to last\n' .. table.concat(lines(), '\n'))
   local _, before = bar('before pep')
   local from, to = bar('● alpha.nvim')
-  local fn_from = bar('ƒ ui_profile')
-  H.eq(before < from and from < to and to <= fn_from, true, 'the bars step down')
+  local now_from, now_to = bar('▾ now')
+  local fn_from, fn_to = bar('ƒ ui_profile')
+  H.eq(before < from and from <= to and to <= now_from, true, 'the bars step down')
+  H.eq(now_from <= fn_from and fn_to <= now_to, true, 'what ran in a phase is below its bar')
   H.eq(find('● 2 plugins at startup') ~= nil and find('ƒ 1 of your functions ') ~= nil, true, 'what it came to')
   H.eq(find('gamma'), nil, 'only what ran')
+
+  -- A phase closes, and opens again; one with nothing in it does neither.
+  go('▾ now')
+  H.press('<CR>')
+  H.eq({ find('● tuned'), (find('▸ now 3')) ~= nil }, { nil, true }, 'closed')
+  H.eq(find('● alpha.nvim') ~= nil, true, 'only that one')
+  H.press('<CR>')
+  H.eq(find('● tuned') ~= nil, true, 'open again')
+  local all = #lines()
+  go('   install')
+  H.press('<CR>')
+  H.eq(#lines(), all, 'nothing to close')
+  -- An init hook's row has the details too, and the load's parts with it.
+  go('● alpha.nvim')
+  H.press('<CR>')
+  H.eq(find('━ init 3') ~= nil and find('loaded #2 by now') ~= nil, true, 'all parts of its load')
+  H.press('<CR>')
+  H.eq(#lines(), all, 'one row opens, not both')
+
   local function ms(text_before)
     return tonumber(find(text_before):match('([%d.]+)ms'))
   end
   local phases = 0
-  for _, name in ipairs({ 'specs', 'install', 'init', 'now' }) do
-    phases = phases + ms(('     %s  '):format(name))
+  for _, name in ipairs({ '   specs  ', '   install  ', '▾ init', '▾ now' }) do
+    phases = phases + ms(name)
   end
   H.eq(phases - ms('✦ pep.nvim') >= 15, true, 'what ran in a phase is not pep’s own time')
 
