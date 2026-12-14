@@ -12,7 +12,7 @@ local cells = require('pep.addons.ui.cells')
 local disk = require('pep.disk')
 local handler = require('pep.handler')
 
-local M = { name = 'Plugins' }
+local M = { name = 'Plugins', numbered = true }
 
 -- What loads a plugin, in the order that happens.
 ---@type { [1]: string, [2]: string, [3]: string }[] kind, icon, highlight
@@ -63,9 +63,9 @@ local function own_place(p)
   return first
 end
 
---- Plugins in the order they load: now, later, then by trigger. A dependency loads right
---- before the first that needs it, whatever its own spec says. Where each one is does not
---- change as it loads, so rows stay put.
+--- Plugins in load order: those that loaded, as they did, then the rest as they will: now,
+--- later, then by trigger. A dependency loads right before the first that needs it, whatever
+--- its own spec says.
 ---@param list pep.Plugin[]
 ---@return pep.Plugin[]
 ---@return table<string, integer> at by name: with what it loads, as `place`
@@ -90,6 +90,11 @@ function M.sorted(list)
   end
   local res = vim.list_slice(list)
   table.sort(res, function(a, b)
+    if (a.state == 'loaded') ~= (b.state == 'loaded') then
+      return a.state == 'loaded'
+    elseif a.state == 'loaded' and a.order ~= b.order then
+      return (a.order or math.huge) < (b.order or math.huge)
+    end
     if at[a.name] ~= at[b.name] then
       return at[a.name] < at[b.name]
     end
@@ -118,6 +123,13 @@ M.filters = {
     none = 'No plugins yet: your specs list none.',
     has = function()
       return true
+    end,
+  },
+  {
+    name = 'Loaded',
+    none = 'None has loaded yet.',
+    has = function(p)
+      return p.state == 'loaded'
     end,
   },
   {
@@ -500,19 +512,17 @@ end
 
 -- The view ----------------------------------------------------------------------
 
---- Which plugins show and how many, how many are in each state, and what pep is doing as a
---- whole.
+--- Which plugins show and how many, what asks for you (failed, or with an update), and what
+--- pep is doing as a whole.
 ---@param filter pep.ui.Filter
 ---@param shown integer
 ---@param list pep.Plugin[] all of them
 ---@param updates table<string, pep.Update>
 ---@return pep.Row
 local function summary(filter, shown, list, updates)
-  local n = {} ---@type table<string, integer>
-  for _, p in ipairs(list) do
-    local key = p.state == 'registered' and 'pending' or p.state
-    n[key] = (n[key] or 0) + 1
-  end
+  local failed = #vim.tbl_filter(function(p)
+    return p.state == 'failed'
+  end, list)
   -- Between the keys that change it, and always as wide, so what follows stays put.
   local widest = #'Waiting ' + #tostring(#list)
   ---@type pep.Row
@@ -527,17 +537,13 @@ local function summary(filter, shown, list, updates)
     { (' '):rep(widest - #filter.name - 1 - #tostring(shown) + 3) },
   }
   local function add(count, icon, word, hl)
-    if count and count > 0 then
+    if count > 0 then
       row[#row + 1] = { icon .. ' ', hl }
       row[#row + 1] = { tostring(count), hl }
       row[#row + 1] = { (' %s   '):format(word), 'PepText' }
     end
   end
-  add(n.loaded, '●', 'loaded', 'PepLoaded')
-  add(n.loading, '◐', 'loading', 'PepBusy')
-  add(n.pending, '○', 'waiting', 'PepNameWaiting')
-  add(n.failed, '✗', 'failed', 'PepFailed')
-  add(n.disabled, '⊘', 'off', 'PepCond')
+  add(failed, '✗', 'failed', 'PepFailed')
   add(vim.tbl_count(updates), '↑', 'to update', 'PepUpdate')
 
   local pep = require('pep')
@@ -588,7 +594,7 @@ function M.rows(ctx)
   -- One after the other, a space between. What loads a plugin is cut where that would push
   -- its time off the window; in a narrow one the bar goes first, then the commit.
   local bar_cells = width >= 92 and 16 or width >= 72 and 8 or 0
-  for _, p in ipairs(list) do
+  for i, p in ipairs(list) do
     local icon, word, hl = M.status(p)
     -- The icon says it, but for these: the spinner turns for all pep does, and a deleted
     -- plugin's row is otherwise as it was.
@@ -599,6 +605,7 @@ function M.rows(ctx)
     local row = {
       plugin = p,
       head = true,
+      n = i,
       id = p.name,
       fold = p.name,
       open = open,

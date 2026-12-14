@@ -8,7 +8,7 @@
 local handler = require('pep.handler')
 local plugins = require('pep.addons.ui.plugins')
 
-local M = { name = 'Triggers' }
+local M = { name = 'Triggers', numbered = true }
 
 -- The groups, as they are listed. A handler you added gets one of its own after them.
 ---@type { [1]: string, [2]: string }[] kind, title
@@ -115,11 +115,12 @@ end
 ---@param id string the row's
 ---@param list pep.Plugin[]
 local function behind(rows, id, list)
-  for _, p in ipairs(list) do
+  for i, p in ipairs(list) do
     local icon, word, hl = plugins.status(p)
     ---@type pep.Row
     local row = {
       id = id .. '/' .. p.name,
+      n = i,
       fold = id,
       open = true,
       { '     │ ', 'PepTrack' },
@@ -186,7 +187,7 @@ function M.rows(ctx)
       return t.waiting > 0
     end, list)
     if #list > 0 and group(g[1], g[2], #list, waiting) then
-      for _, t in ipairs(list) do
+      for i, t in ipairs(list) do
         local open = ctx.open[t.id] == true
         local icon, hl, name_hl, text = '◌', 'PepDim', 'PepDim', 'never fired'
         if t.waiting > 0 then
@@ -194,7 +195,7 @@ function M.rows(ctx)
         elseif t.fired then
           icon, hl, name_hl, text = '●', 'PepLoaded', 'PepName', 'fired at ' .. plugins.ms(t.fired)
         end
-        local row = { id = t.id, fold = t.id, open = open, { '   ' }, { icon .. ' ', hl }, { t.label, name_hl } }
+        local row = { id = t.id, n = i, fold = t.id, open = open, { '   ' }, { icon .. ' ', hl }, { t.label, name_hl } }
         if #t.modes > 0 and not (#t.modes == 1 and t.modes[1] == 'n') then
           row[#row + 1] = { ' ' .. table.concat(t.modes, ' '), 'PepDim' }
         end
@@ -238,10 +239,10 @@ function M.rows(ctx)
     return #s[4] > 0
   end, slots)
   if #slots > 0 and group('schedule', 'Schedule', #slots, 0) then
-    for _, s in ipairs(slots) do
+    for i, s in ipairs(slots) do
       local id = 'schedule ' .. s[1]
       local open = ctx.open[id] == true
-      local row = { id = id, fold = id, open = open, { '   ' }, { s[2] .. ' ', s[3] }, { s[1], 'PepName' } }
+      local row = { id = id, n = i, fold = id, open = open, { '   ' }, { s[2] .. ' ', s[3] }, { s[1], 'PepName' } }
       dots(row, s[4])
       local failed, waiting, loaded = 0, 0, 0
       for _, p in ipairs(s[4]) do

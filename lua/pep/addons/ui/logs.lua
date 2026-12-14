@@ -4,7 +4,7 @@
 local cells = require('pep.addons.ui.cells')
 
 -- `tail`: it opens at its end, and stays there as it grows.
-local M = { name = 'Logs', tail = true }
+local M = { name = 'Logs', tail = true, numbered = true }
 
 local levels = vim.log.levels
 local level_hl = { [levels.ERROR] = 'PepFailed', [levels.WARN] = 'PepUpdate', [levels.INFO] = 'PepLater' }
@@ -74,13 +74,14 @@ end
 ---@return pep.Row[]
 function M.rows()
   local rows = {}
-  for _, m in ipairs(lines()) do
+  for n, m in ipairs(lines()) do
     local tag = tags[m.source] or { m.source, 'PepText' }
     local hl = m.level >= levels.WARN and level_hl[m.level] or m.level == levels.INFO and 'PepNameWaiting' or 'PepText'
     for i, text in ipairs(vim.split(m.msg, '\n')) do
       local row ---@type pep.Row
       if i == 1 then
         row = {
+          n = n,
           { ' ' },
           { m.time .. '  ', 'PepDim' },
           { (level_icon[m.level] or '·') .. ' ', level_hl[m.level] or 'PepTrack' },

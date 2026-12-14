@@ -7,10 +7,12 @@
 --   <Enter>          open what is under the cursor, or close it: a plugin's details, the
 --                    plugins behind a trigger, a group of triggers; in Profile, a plugin's
 --                    options, what vim.pack says of it and its spec, or pep's own
+--   #                number the rows, to check the counts by: plugins, the triggers of each
+--                    group and the plugins behind one, messages. Again: without
 --   The cursor rests on plugins, triggers and log lines, and passes by the rest.
 --   In Plugins:
---   h  l             show other plugins: all, those waiting, off, or loaded now, later or by a
---                    trigger. What you selected and no longer see is not selected any more
+--   h  l             show other plugins: all, those loaded, waiting, off, or that load now,
+--                    later or by a trigger. What you selected and no longer see is not selected any more
 --   On the plugins you selected, or else the one under the cursor:
 --   <Space>          select it, or deselect it; in visual mode, all of those
 --   a                select all, or none               <Esc>  select none
@@ -123,6 +125,7 @@ function M.open(me, enter, spans)
     require('pep.addons.ui.logs'),
   }
   local tab = 1
+  local numbers = false -- whether rows have their number
   local filter = 1 -- which of the Plugins view's filters is on
   local selected = {} ---@type table<string, true> by name
   local at = {} ---@type table<integer, pep.Row> line -> the row on it
@@ -212,6 +215,9 @@ function M.open(me, enter, spans)
   local function hints()
     if tab ~= 1 then
       local rest = { { 'tab', 'views' }, { 'q', 'close' }, { '=/+', 'size' } }
+      if views[tab].numbered then
+        table.insert(rest, 1, { '#', 'number' })
+      end
       return views[tab].tail and rest or vim.list_extend({ { '<enter>', 'open or close' } }, rest)
     end
     return {
@@ -223,6 +229,7 @@ function M.open(me, enter, spans)
       { 'i/I', 'get' },
       { 'd', 'delete' },
       { 'a', next(selected) and 'none' or 'all' },
+      { '#', 'number' },
       { 'tab', 'views' },
       { 'q', 'close' },
       { '=/+', 'size' },
@@ -437,8 +444,10 @@ function M.open(me, enter, spans)
     local cursor = api.nvim_win_get_cursor(win)
     local was, last = at[cursor[1]], api.nvim_buf_line_count(buf)
     local width = api.nvim_win_get_width(win)
+    -- The numbers get a column of their own before the rows.
+    local digits = numbers and views[tab].numbered and math.max(2, #tostring(views[tab].count())) or nil
     local rows = views[tab].rows({
-      width = width,
+      width = width - (digits and digits + 1 or 0),
       selected = selected,
       filter = filter,
       open = opened,
@@ -455,6 +464,14 @@ function M.open(me, enter, spans)
         end
       end
       selected = seen
+    end
+    if digits then
+      for _, row in ipairs(rows) do
+        digits = math.max(digits, #tostring(row.n or ''))
+      end
+      for _, row in ipairs(rows) do
+        table.insert(row, 1, { ' ' .. cells.fit(tostring(row.n or ''), digits, true), 'PepDim' })
+      end
     end
     own_line = not draw_bar()
     if own_line then
@@ -729,6 +746,13 @@ function M.open(me, enter, spans)
     go(-1)
   end)
   map('q', 'close', self.close)
+
+  map('#', 'number the rows, or not', function()
+    if views[tab].numbered then
+      numbers = not numbers
+      draw()
+    end
+  end)
 
   ---@param by integer
   local function grow(by)

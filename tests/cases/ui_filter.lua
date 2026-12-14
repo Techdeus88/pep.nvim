@@ -47,6 +47,8 @@ H.after_startup(function()
   local all = { 'opy', 'alpha.nvim', 'beta.nvim', 'gamma', 'cmdy', 'vimmy', 'broken.nvim', 'cargo', 'oncy' }
   is('All 9', all, 'it opens with all')
   H.press('l')
+  is('Loaded 3', { 'opy', 'alpha.nvim', 'beta.nvim' }, 'those loaded')
+  H.press('l')
   is('Waiting 4', { 'gamma', 'cmdy', 'vimmy', 'broken.nvim' }, 'those not loaded')
   H.press('l')
   is('Off 2', { 'cargo', 'oncy' }, 'cond = false, then enabled = false')
@@ -61,46 +63,55 @@ H.after_startup(function()
   H.press('h')
   is('Trigger 4', { 'gamma', 'cmdy', 'vimmy', 'broken.nvim' }, 'and back')
 
-  -- The counts after it are of all, and stay where they are.
-  local function counts()
-    local line = vim.iter(vim.api.nvim_buf_get_lines(0, 0, 3, false)):find(function(l)
-      return l:find('‹') ~= nil
-    end)
-    local at = line:find('●', 1, true)
-    return { vim.api.nvim_strwidth(line:sub(1, at - 1)), line:sub(at) }
+  -- Each plugin is in one of Loaded, Waiting and Off, and in one of Now, Later, Trigger and Off.
+  local n = {} ---@type table<string, integer>
+  for _ = 1, 7 do
+    local name, count = shown():match('^(%a+) (%d+)$')
+    n[name] = tonumber(count)
+    H.eq(#select(2, shown()), n[name], name .. ': as many rows')
+    H.press('l')
   end
-  local before = counts()
-  H.press('h')
-  H.eq(counts(), before, 'the rest of the line')
-  H.press('l')
-
-  -- One that loads stays a trigger plugin, and waits no longer. The cursor is on the first.
-  H.eq(vim.api.nvim_get_current_line():find('gamma') ~= nil, true, 'the first')
-  H.press('L')
-  H.wait(function()
-    return H.plugin('gamma').state == 'loaded'
-  end, 'L to load it')
-  H.wait(function()
-    return vim.api.nvim_get_current_line():find('● gamma') ~= nil
-  end, 'its row to say so')
-  H.press('hhhh')
-  is('Waiting 3', { 'cmdy', 'vimmy', 'broken.nvim' }, 'gone from here')
+  H.eq({ n.Loaded + n.Waiting + n.Off, n.Now + n.Later + n.Trigger + n.Off }, { n.All, n.All }, 'none left out')
+  local line = vim.api.nvim_buf_get_lines(0, 0, 3, false)[2]
+  H.eq(line:match('›%s+l%s*(.*)$'), '', 'the filters say how many: no counts beside them')
 
   -- What you selected and see no more is let go: the keys act on what you see.
   H.press('a')
-  H.eq(vim.wo.winbar:find('3 selected', 1, true) ~= nil, true, 'all there is here')
-  H.press('l')
-  H.eq(vim.wo.winbar:find('selected', 1, true), nil, 'none of those is off')
+  H.eq(vim.wo.winbar:find('4 selected', 1, true) ~= nil, true, 'all there is here')
   H.press('hh')
+  H.eq(vim.wo.winbar:find('selected', 1, true), nil, 'none of those loads at startup')
+  H.press('lll')
   is('All 9', all, 'all')
   H.press('a')
+  H.press('ll')
+  H.eq(vim.wo.winbar:find('selected', 1, true), nil, 'gone on the way, by Loaded')
+  H.press('hhh')
+  is('Trigger 4', { 'gamma', 'cmdy', 'vimmy', 'broken.nvim' }, 'back')
+
+  -- Those loaded come first, in the order they did; the cursor stays on its plugin.
+  H.eq(vim.api.nvim_get_current_line():find('gamma') ~= nil, true, 'the first')
+  vim.cmd('doautocmd User VimmyGo')
+  H.wait(function()
+    return shown() == 'Trigger 4' and vim.deep_equal(select(2, shown()), { 'cmdy', 'vimmy', 'gamma', 'broken.nvim' })
+  end, 'the loaded ones to come first')
+  H.eq(vim.api.nvim_get_current_line():find('gamma') ~= nil, true, 'the cursor went with it')
   H.press('l')
-  H.eq(vim.wo.winbar:find('3 selected', 1, true) ~= nil, true, 'those still in view')
+  is(
+    'All 9',
+    { 'opy', 'alpha.nvim', 'beta.nvim', 'cmdy', 'vimmy', 'gamma', 'broken.nvim', 'cargo', 'oncy' },
+    'here too'
+  )
+
+  -- Waiting, a, L: one that loads is gone from there; one that failed has not loaded.
+  H.press('ll')
+  is('Waiting 2', { 'gamma', 'broken.nvim' }, 'those left')
+  H.press('a')
   H.press('L')
   H.wait(function()
-    return shown() == 'Waiting 1'
-  end, 'all of them to load')
-  is('Waiting 1', { 'broken.nvim' }, 'one that failed has not loaded')
+    return shown() == 'Waiting 1' and H.plugin('broken.nvim').state == 'failed'
+  end, 'both to load')
+  is('Waiting 1', { 'broken.nvim' }, 'the one that failed')
+  H.eq(vim.api.nvim_buf_get_lines(0, 1, 2, false)[1]:find('✗ 1 failed', 1, true) ~= nil, true, 'still told of')
 
   -- With none to show it says so, and the keys find nothing.
   H.plugin('broken.nvim').state = 'loaded'
