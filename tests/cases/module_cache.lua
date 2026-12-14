@@ -16,7 +16,7 @@ elseif H.phase == 4 then
   H.write(file, { 'not a cache' })
 end
 
-local hits, misses, saved_early = 0, 0, false
+local hits, misses = 0, 0
 local read = cache.read
 ---@diagnostic disable-next-line: duplicate-set-field
 cache.read = function(key)
@@ -38,7 +38,7 @@ pep.setup({
   },
 })
 local got = { require('modly').name, require('dupmod').from, require('mine_one') }
-saved_early = H.phase == 1 and vim.uv.fs_stat(file) ~= nil
+local saved_early = H.phase == 1 and vim.uv.fs_stat(file) ~= nil
 
 H.after_startup(function()
   H.eq(got, { 'modly', 'first', 1 }, 'require() finds each module')
