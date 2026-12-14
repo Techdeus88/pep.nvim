@@ -53,7 +53,7 @@ H.after_startup(function()
   H.eq(vim.api.nvim_get_current_win(), main, 'and you stay where you are')
   H.eq({ vim.wo[win].number, vim.wo[main].number }, { true, false }, 'what you set for `pep` is on the drawer')
   local text = table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win or 0), 0, -1, false), '\n')
-  H.eq(text:find('waiting +gamma') ~= nil, true, 'with what it installed')
+  H.eq(text:find('○ gamma') ~= nil, true, 'with what it installed')
 
   installs('opy')
   H.eq(drawer(), win, 'the next install uses the same one')

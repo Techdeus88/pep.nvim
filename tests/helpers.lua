@@ -136,13 +136,13 @@ end
 ---@param line string
 ---@return string?
 function H.row_name(line)
-  local rest = line:gsub('✓', ' '):match('^   %s*(%S+ .*)$')
-  for _, word in ipairs({ 'cond off', 'not needed', '%a+' }) do
-    local name = rest and rest:match('^%S+ ' .. word .. ' ([%w_.-]+)')
-    if name then
-      return name
-    end
+  -- An icon, a word while pep works on it, the name. The summary has numbers there.
+  local rest = line:gsub('✓', ' '):match('^   %s*[\128-\255]+ (%S.*)$')
+  for _, word in ipairs({ 'installing', 'updating', 'building', 'deleting', 'checking', 'deleted' }) do
+    rest = rest and rest:gsub('^' .. word .. ' ', '')
   end
+  local name = rest and (rest .. ' '):match('^([%w_.-]+) ')
+  return name and not tonumber(name) and name or nil
 end
 
 --- Write `lines` to `path`; relative paths are under the config dir.

@@ -75,11 +75,11 @@ H.after_startup(function()
   -- Dependencies: all that need it, whatever loaded it.
   H.eq(find('cmdy'):match('↳.*'), '↳ dep: vimmy, opy', 'a dependency names what needs it')
   vim.cmd('doautocmd User VimmyGo')
-  shows('● loaded cmdy')
+  shows('● cmdy')
   H.eq(find('cmdy'):match('↳.-→'), '↳ dep: vimmy, opy →', 'also when one of them loaded it')
 
   -- Details.
-  go('waiting gamma')
+  go('○ gamma')
   local count = #lines()
   H.press('<CR>')
   shows('v1.2.0')
@@ -106,7 +106,7 @@ H.after_startup(function()
   -- Keys work on the plugin from its details too; <Enter> there closes them.
   H.press('3j')
   H.press('l')
-  shows('● loaded gamma')
+  shows('● gamma')
   H.eq(find('load:'):match('#%d+'), '#' .. gamma.order, 'its place in the load order')
   H.press('<CR>')
   H.eq({ #lines(), vim.api.nvim_get_current_line():find('gamma') ~= nil }, { count, true }, 'closed, back on its row')
@@ -126,7 +126,7 @@ H.after_startup(function()
   H.eq(tasks('oncy').Load, 'default', 'one that waits')
   H.eq(tasks('gamma').Build, 'done', 'built')
   vim.cmd('doautocmd User Broken')
-  shows('✗ failed entery')
+  shows('✗ entery')
   local e = tasks('entery')
   H.eq({ e.packadd, e.Load, e.After }, { 'done', 'failed', 'default' }, 'one whose config failed')
   gamma.activity = 'building'
@@ -141,7 +141,7 @@ H.after_startup(function()
     true,
     'keys'
   )
-  go('loaded gamma')
+  go('● gamma')
   H.press('<CR>')
   H.wait(function()
     return vim.api.nvim_win_get_height(0) == 29

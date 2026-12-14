@@ -20,7 +20,7 @@ pep.setup({
       { H.src('vimmy'), cmd = 'VimmyGo', deps = { 'cmdy' } },
       { H.src('cmdy'), event = 'User Never' },
       { H.src('cargo'), cmd = 'CargoGo', cond = false },
-      { H.src('argy'), cmd = 'ArgyGo', enabled = false },
+      { H.src('argy'), cmd = 'ArgyGo', enabled = false, deps = { H.src('modly') } },
     },
   },
 })
@@ -69,24 +69,25 @@ H.after_startup(function()
   end
   H.eq(
     names,
-    { 'alpha.nvim', 'beta.nvim', 'gamma', 'cmdy', 'vimmy', 'opy', 'oncy', 'entery', 'cargo', 'argy' },
+    { 'alpha.nvim', 'beta.nvim', 'gamma', 'cmdy', 'vimmy', 'opy', 'oncy', 'entery', 'cargo', 'modly', 'argy' },
     'now, later, cmd, keys, event, ft; a dependency before what needs it; what is off last'
   )
-  H.eq(bar():find('Plugins 10') ~= nil, true, 'the bar: the views')
+  H.eq(bar():find('Plugins 11') ~= nil, true, 'the bar: the views')
   H.eq(bar():find('startup %d+%.%dms') ~= nil, true, 'and how long startup took')
   local sha = H.sh({ 'git', 'rev-parse', '--short=7', 'HEAD' }, dir)
   H.eq(
-    row('gamma') == '   ○ waiting gamma ' .. sha .. ' ❯ cmd GammaGo',
+    row('gamma') == '   ○ gamma ' .. sha .. ' ❯ cmd GammaGo',
     true,
     'status, name, commit, load, one space between'
   )
   H.eq(
-    row('alpha.nvim'):find('● loaded alpha%.nvim %x+ » now → %d+%.%dms ') ~= nil,
+    row('alpha.nvim'):find('● alpha%.nvim %x+ » now → %d+%.%dms ') ~= nil,
     true,
     'and how long one that loaded took'
   )
-  H.eq(row('cargo'):find('◌ cond off .*cond is false') ~= nil, true, 'cond = false')
-  H.eq(row('argy'):find('⊘ disabled .*enabled = false') ~= nil, true, 'enabled = false')
+  H.eq(row('cargo'):find('⊗ cargo .*cond is false') ~= nil, true, 'cond = false')
+  H.eq(vim.trim(row('modly')):find('^◌ modly %S+$') ~= nil, true, 'one only plugins that are off need: no word on it')
+  H.eq(row('argy'):find('⊘ argy .*enabled = false') ~= nil, true, 'enabled = false')
   H.wait(function()
     return vim.api.nvim_win_get_height(0) == math.floor((vim.o.lines - vim.o.cmdheight) / 2)
   end, 'it to slide up to half the screen')
@@ -94,14 +95,14 @@ H.after_startup(function()
   -- It follows what happens elsewhere, and the cursor stays on its plugin.
   go('opy')
   vim.cmd('doautocmd User OncyGo')
-  becomes('oncy', '● loaded .*event User OncyGo')
+  becomes('oncy', '● oncy .*event User OncyGo')
   H.eq(vim.api.nvim_get_current_line():find('opy') ~= nil, true, 'the cursor stays')
 
   -- Load: one cond turned off, and one that `enabled = false` keeps off.
   H.eq(vim.uv.fs_stat(require('pep.disk').path_of(H.plugin('cargo'))) ~= nil, true, 'cond = false is installed')
   go('cargo')
   H.press('l')
-  becomes('cargo', '● loaded .*:Pep load')
+  becomes('cargo', '● cargo .*:Pep load')
   go('argy')
   H.press('l')
   H.wait(function()

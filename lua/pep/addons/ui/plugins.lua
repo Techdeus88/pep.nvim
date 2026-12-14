@@ -1,7 +1,8 @@
 -- The Plugins view: a row for each plugin, in load order.
---   ● loaded hlchunk.nvim fe5b1c2 ↯ event BufReadPost BufNewFile → 7.7ms ━━━━───
--- its status, name, commit, what loads it (what did is underlined), and how long that took
--- beside the slowest. While pep works on it the last two say how far that is.
+--   ● hlchunk.nvim fe5b1c2 ↯ event BufReadPost BufNewFile → 7.7ms ━━━━───
+-- its state as an icon, name, commit, what loads it (what did is underlined), and how long
+-- that took beside the slowest. While pep works on it a word says with what, and the last two
+-- how far that is.
 --
 -- Open, its details hang below it: what pep does with it step by step, and where it is from.
 
@@ -111,7 +112,10 @@ function M.status(p)
     if p.reason == 'enabled' then
       return '⊘', 'disabled', 'PepOff'
     end
-    return '◌', p.reason == 'cond' and 'cond off' or 'not needed', 'PepCond'
+    if p.reason == 'cond' then
+      return '⊗', 'cond off', 'PepCond'
+    end
+    return '◌', 'not needed', 'PepCond'
   elseif p.deleted then
     return '×', 'deleted', 'PepFailed'
   elseif p.state == 'loading' then
@@ -180,7 +184,8 @@ local function loads(p, needed_by)
     if p.reason == 'cond' then
       return { { 'cond is false', 'PepCond' }, { ' · installed, l loads it', 'PepDim' } }
     elseif p.reason == 'unneeded' then
-      return { { 'only plugins that are off need it', 'PepDim' } }
+      -- Only plugins that are off need it: its icon says so.
+      return {}
     end
     return { { 'enabled = false', 'PepOff' } }
   end
@@ -474,6 +479,9 @@ function M.rows(ctx)
   local bar_cells = width >= 92 and 16 or width >= 72 and 8 or 0
   for _, p in ipairs(list) do
     local icon, word, hl = M.status(p)
+    -- The icon says it, but for these: the spinner turns for all pep does, and a deleted
+    -- plugin's row is otherwise as it was.
+    local said = (p.activity or word == 'deleted') and word .. ' ' or ''
     local open = ctx.open[p.name] == true
     ---@type pep.Row
     local row = {
@@ -484,7 +492,7 @@ function M.rows(ctx)
       open = open,
       { ' ' },
       { ctx.selected[p.name] and '✓ ' or '  ', 'PepMark' },
-      { icon .. ' ' .. word .. ' ', hl },
+      { icon .. ' ' .. said, hl },
       { p.name, name_hl(p) },
       { ' ' },
     }
