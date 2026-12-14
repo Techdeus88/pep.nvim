@@ -17,7 +17,14 @@ end)
 pep.setup({
   confirm = false,
   addons = { stats = true },
-  specs = { { { H.src('early'), load = 'now' }, { H.src('beta.nvim') } } },
+  specs = {
+    {
+      { H.src('early'), load = 'now' },
+      { H.src('beta.nvim') },
+      { H.src('alpha.nvim'), cmd = 'AlphaCmd' },
+      { H.src('gamma'), enabled = false },
+    },
+  },
 })
 
 H.after_startup(function()
@@ -46,5 +53,6 @@ H.after_startup(function()
   H.eq({ s.loads[1].name, s.loads[1].reason }, { 'early', 'now' }, 'what loaded first, and why')
   local sum = s.loads[1].ms + s.loads[2].ms
   H.eq(math.abs(s.load_ms - sum) < 1e-6 and sum > 0, true, 'how long they took, and in all')
-  H.eq({ #s.plugins, s.count, s.source }, { 2, 2, 'os' }, 'their records, and all of base_stats()')
+  H.eq({ #s.plugins, s.count, s.source }, { 4, 4, 'os' }, 'their records, and all of base_stats()')
+  H.eq({ s.now, s.later, s.trigger, s.disabled }, { 1, 1, 1, 1 }, 'how many load now, later, on a trigger, or are off')
 end)

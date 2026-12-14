@@ -1,5 +1,6 @@
 -- The stats add-on: more than pep.base_stats(), which pep answers without it.
---   pep.stats()                    base_stats(), and how long each plugin took to load
+--   pep.stats()                    base_stats(), how long each plugin took to load, and how
+--                                  many load now, later, on a trigger, or are off
 --   pep.stats({ plugins = true })  and every plugin's record, copied
 --   pep.stats({ pack = true })     and what vim.pack has on disk
 
@@ -16,6 +17,10 @@ local state = require('pep.state')
 ---@class pep.Stats: pep.BaseStats
 ---@field loads pep.LoadStat[] what loaded, in that order
 ---@field load_ms number all of them together
+---@field now integer plugins loaded at startup
+---@field later integer loaded after the UI is up: `now_if_args` and the rest, as they resolved
+---@field trigger integer waiting on an event, command, key or filetype, fired or not
+---@field disabled integer off this session, whatever their load
 ---@field plugins? table[]
 ---@field pack? vim.pack.PlugData[] nil too while vim.pack is busy, or not set up yet
 
@@ -53,6 +58,13 @@ return function(me)
     opts = opts or {}
     local s = require('pep').base_stats() --[[@as pep.Stats]]
     s.loads, s.load_ms = vim.deepcopy(loads), total
+    -- By `when`, as resolved: the declared `load` has five values, and a trigger plugin
+    -- with nothing to wait on loads later.
+    s.now, s.later, s.trigger, s.disabled = 0, 0, 0, 0
+    for _, p in ipairs(state.list) do
+      local k = p.state == 'disabled' and 'disabled' or p.when
+      s[k] = s[k] + 1
+    end
     if opts.plugins then
       s.plugins = plugins()
     end
