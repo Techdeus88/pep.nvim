@@ -6,15 +6,17 @@
 --
 -- The first line says which of them show, and how many those are: all, or one of `filters`.
 -- Of those, what asks to be seen comes first, each kind under a line that names it: what pep
--- works on now (Working), what it just finished with (Just done, see recent.lua), and what
--- has an update (Updates). The rest follow, under Load order. With none of those, no lines.
+-- works on now (Working) and what has an update (Updates). The rest follow, under Load order.
+-- With none of those, no lines. While a batch of installs runs (batch.lua), its plugins are
+-- under Working or Installed, as far as they are, and say nothing of how they load until all
+-- of them are in: then each row is as it always is.
 --
 -- Open, its details hang below it: what pep does with it step by step, and where it is from.
 
 local cells = require('pep.addons.ui.cells')
 local disk = require('pep.disk')
 local handler = require('pep.handler')
-local recent = require('pep.addons.ui.recent')
+local batch = require('pep.addons.ui.batch')
 
 local M = { name = 'Plugins', numbered = true }
 
@@ -245,29 +247,12 @@ local function doing(p, updates)
   return { { src, 'PepDim' } }
 end
 
---- How what pep just finished with it went, where what loads it would be.
----@param d pep.ui.Done
----@return { [1]: string, [2]: string? }[]
-local function finished(d)
-  if not d.ok then
-    local why = (d.err or 'see Logs'):match('[^\n]*'):gsub('%S+:%d+: ', '')
-    return { { why, 'PepFailed' } }
-  elseif d.what == 'updated' then
-    -- Where it is now is in the commit column.
-    local parts = { { 'from ' .. (d.from or '?'):sub(1, 7), 'PepText' } }
-    if d.commits and d.commits > 0 then
-      parts[2] = { (' · %d commit%s'):format(d.commits, d.commits == 1 and '' or 's'), 'PepDim' }
-    end
-    return parts
-  end
-  return {}
-end
-
 --- What loads it, with what did underlined.
 ---@param p pep.Plugin
 ---@param needed_by table<string, string[]>
+---@param plain? boolean only what would load it: nothing of what did
 ---@return { [1]: string, [2]: string? }[]
-local function loads(p, needed_by)
+local function loads(p, needed_by, plain)
   if p.state == 'failed' then
     -- Without the file it came from: the log has that.
     local line = (p.err or 'it did not say why'):match('[^\n]*'):gsub('%S+:%d+: ', '')
@@ -283,7 +268,7 @@ local function loads(p, needed_by)
   end
 
   local parts = {}
-  local did = p.state == 'loaded' and p.reason or nil
+  local did = not plain and p.state == 'loaded' and p.reason or nil
   local fired = false
   if p.when ~= 'trigger' then
     local k = kinds[place[p.when]]
@@ -614,15 +599,26 @@ function M.rows(ctx)
   end
 
   -- What asks to be seen first, each kind together, in load order within it.
-  local groups = { {}, {}, {}, {} } ---@type pep.Plugin[][] working, just done, updates, the rest
+  local groups = { {}, {}, {}, {} } ---@type pep.Plugin[][] working, installed, updates, the rest
+  local installed = {} ---@type table<string, true> in the batch under way, and in
   for _, p in ipairs(list) do
-    local g = (p.activity or p.state == 'loading') and 1 or recent.get(p.name) and 2 or updates[p.name] and 3 or 4
+    local busy = p.activity or p.state == 'loading'
+    local g = 4
+    if batch.has(p.name) and p.state ~= 'failed' then
+      -- Its load is no news until the batch is done: it stays where it is.
+      g = p.activity and 1 or 2
+    elseif busy then
+      g = 1
+    elseif updates[p.name] then
+      g = 3
+    end
+    installed[p.name] = g == 2 or nil
     table.insert(groups[g], p)
   end
   local headed = #groups[4] < #list
   local heads = {
     { 'Working', 'PepBusy' },
-    { 'Just done', 'PepLoaded' },
+    { 'Installed', 'PepLoaded' },
     { 'Updates', 'PepUpdate' },
     { 'Load order', 'PepSection' },
   }
@@ -651,13 +647,12 @@ function M.rows(ctx)
     local icon, word, hl = M.status(p)
     -- The icon says it, but for these: the spinner turns for all pep does, and a deleted
     -- plugin's row is otherwise as it was.
-    local busy = p.activity ~= nil or p.state == 'loading'
+    local busy = p.activity ~= nil or p.state == 'loading' and not installed[p.name]
     local said = (busy or word == 'deleted') and word .. ' ' or ''
-    local fresh = not busy and recent.show(p.name) or nil
-    local said_hl = hl
-    if fresh then
-      said = (fresh.ok and fresh.what or fresh.what .. ' failed') .. ' '
-      said_hl = fresh.ok and 'PepLoaded' or 'PepFailed'
+    local said_hl, name = hl, name_hl(p)
+    -- In: that is all there is to say of it until the rest of its batch are too.
+    if installed[p.name] then
+      icon, hl, said, said_hl, name = '·', 'PepReady', 'installed ', 'PepLoaded', 'PepName'
     end
     local open = ctx.open[p.name] == true
     ---@type pep.Row
@@ -672,7 +667,7 @@ function M.rows(ctx)
       { ctx.selected[p.name] and '✓ ' or '  ', 'PepMark' },
       { icon .. ' ', hl },
       { said, said_hl },
-      { p.name, name_hl(p) },
+      { p.name, name },
       { ' ' },
     }
     if width >= 60 then
@@ -686,6 +681,8 @@ function M.rows(ctx)
       local far, n = M.far(p), math.max(bar_cells, 8)
       took = { { ' → ', 'PepText' }, { far and ('%d%% '):format(far) or '', 'PepBusy' } }
       vim.list_extend(took, far and cells.bar(far / 100, n, 'PepBusy') or cells.sweep(n, 'PepBusy'))
+    elseif installed[p.name] then
+      took = {}
     elseif p.state == 'loaded' and p.load_ms then
       local color = M.speed(p.load_ms)
       took = { { ' → ', 'PepText' }, { M.ms(p.load_ms), color } }
@@ -695,10 +692,7 @@ function M.rows(ctx)
       end
     end
 
-    local why = p.activity and doing(p, updates) or fresh and finished(fresh) or loads(p, needed_by)
-    if fresh and #why == 0 then
-      why = loads(p, needed_by)
-    end
+    local why = p.activity and doing(p, updates) or loads(p, needed_by, installed[p.name])
     vim.list_extend(row, cells.clip(why, width - cells.width(row) - cells.width(took) - 1))
     vim.list_extend(row, took)
     rows[#rows + 1] = row

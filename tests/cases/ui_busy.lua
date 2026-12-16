@@ -49,7 +49,6 @@ local function says(line, word, percent)
 end
 
 H.after_startup(function()
-  H.forget_done()
   pep.open()
   local gamma = H.plugin('gamma')
 

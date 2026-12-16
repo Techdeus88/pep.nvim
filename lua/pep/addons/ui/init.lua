@@ -8,14 +8,14 @@
 --
 -- It opens by itself when pep installs plugins that are missing, so you can watch; you
 -- stay in the window you are in. Closed, it only waits for that, and no more of it than
--- this file and recent.lua is loaded until it opens first: until then it also notes when each
--- part of startup and of each load ran, for the Profile view, and what pep just finished with
--- each plugin, for the top of the Plugins view. Its keys are in drawer.lua; its colors, which
+-- this file and batch.lua is loaded until it opens first: until then it also notes when each
+-- part of startup and of each load ran, for the Profile view, and which installs are under
+-- way, for the Plugins view. Its keys are in drawer.lua; its colors, which
 -- you can set, in colors.lua.
 
 local async = require('pep.async')
 local events = require('pep.events')
-local recent = require('pep.addons.ui.recent')
+local batches = require('pep.addons.ui.batch')
 
 ---@class pep.Api
 ---@field open? fun() open pep's drawer, or go to it
@@ -26,7 +26,7 @@ local recent = require('pep.addons.ui.recent')
 ---@param me pep.Me
 return function(me)
   local drawer ---@type pep.Drawer?
-  recent.start(me)
+  batches.start(me)
 
   -- What ran and when, for the Profile view. Run inside each emit, not read later: a Run says
   -- only how long it took, so it began that long before now.
@@ -58,7 +58,6 @@ return function(me)
     if drawer and not drawer.closed then
       drawer.focus()
     else
-      recent.opened()
       drawer = require('pep.addons.ui.drawer').open(me, true, spans)
       local pep = require('pep')
       if pep.check then
@@ -118,7 +117,6 @@ return function(me)
       opened = true
       local shown = drawer and not drawer.closed
       if not shown and #vim.api.nvim_list_uis() > 0 and vim.fn.getcmdwintype() == '' then
-        recent.opened()
         drawer = require('pep.addons.ui.drawer').open(me, false, spans)
       end
     end
