@@ -346,6 +346,9 @@ function M.open(me, enter, spans)
   end
 
   local rested = 1 -- the line the cursor was on last
+  -- Whether the cursor goes where the view says (row.follow): until you move it, and again
+  -- once there is something new to follow.
+  local follow, following = true, false
 
   --- Have the cursor rest where it may, after it moved.
   local function settle()
@@ -444,6 +447,8 @@ function M.open(me, enter, spans)
     end
     local cursor = api.nvim_win_get_cursor(win)
     local was, last = at[cursor[1]], api.nvim_buf_line_count(buf)
+    -- Not where the last draw put it: you moved it, and it stays with you.
+    follow = follow and cursor[1] == rested
     local width = api.nvim_win_get_width(win)
     -- The numbers get a column of their own before the rows.
     local digits = numbers and views[tab].numbered and math.max(2, #tostring(views[tab].count())) or nil
@@ -525,6 +530,26 @@ function M.open(me, enter, spans)
       over = row.id == was.fold and i or over
     end
     line = over or line
+    local lead ---@type integer?
+    for i, row in ipairs(at) do
+      if row.follow then
+        lead = i
+        break
+      end
+    end
+    local back = false
+    if tab == 1 then
+      -- Over while it still followed: the view as it is now, from its top.
+      back = follow and following and lead == nil
+      -- Something new to follow follows again, whatever you did before it.
+      follow = follow or (lead ~= nil and not following)
+      following = lead ~= nil
+    end
+    if lead and follow then
+      line, was = lead, nil
+    elseif back then
+      was = first
+    end
     -- Not on the lines above the first row.
     if was == first then
       for i, row in ipairs(at) do
@@ -537,6 +562,11 @@ function M.open(me, enter, spans)
     line = nearest(line, line) or line
     rested = line
     api.nvim_win_set_cursor(win, { line, 0 })
+    if back then
+      api.nvim_win_call(win, function()
+        vim.fn.winrestview({ topline = 1 })
+      end)
+    end
     draw_cursor()
     draw_keys()
   end
@@ -698,6 +728,8 @@ function M.open(me, enter, spans)
   on('BufWipeout', { buffer = buf }, vim.schedule_wrap(self.finish))
   on('CursorMoved', { buffer = buf }, function()
     if alive() and api.nvim_get_current_win() == win then
+      -- Not where a draw put it: you moved it.
+      follow = follow and api.nvim_win_get_cursor(win)[1] == rested
       settle()
       draw_cursor()
     end

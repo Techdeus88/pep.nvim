@@ -64,19 +64,39 @@ H.after_startup(function()
   state.activity(H.plugin('oncy'), nil)
   becomes(plain, 'and goes back once it is done')
 
-  -- A batch of installs: what is in says only that, loaded or not, until all of it is.
-  local names = { 'alpha.nvim', 'gamma' }
+  -- A batch of installs: what is in says only that, loaded or not, until all of it is. The
+  -- newest in comes first under Installed, and the cursor goes with it.
+  local names = { 'alpha.nvim', 'gamma', 'oncy' }
+  local function at()
+    return H.row_name(vim.api.nvim_get_current_line())
+  end
   events.emit('Installing', { names = names })
   state.activity(H.plugin('gamma'), 'installing')
+  state.activity(H.plugin('oncy'), 'installing')
   becomes(
-    { '# Working', 'gamma', '# Installed', 'alpha.nvim', '# Load order', 'beta.nvim', 'oncy' },
+    { '# Working', 'gamma', 'oncy', '# Installed', 'alpha.nvim', '# Load order', 'beta.nvim' },
     'what installs, then what is in'
   )
   local alpha = line_of('alpha.nvim')
   H.eq(alpha:find('· installed alpha.nvim', 1, true) ~= nil, true, 'in, and nothing more: ' .. alpha)
   H.eq(alpha:find('→', 1, true), nil, 'not how long it took to load: ' .. alpha)
+  H.eq(at(), 'alpha.nvim', 'the cursor is on what is in')
+  state.activity(H.plugin('oncy'), nil)
+  becomes({ '# Working', 'gamma', '# Installed', 'oncy', 'alpha.nvim', '# Load order', 'beta.nvim' }, 'oncy in')
+  H.eq(at(), 'oncy', 'the cursor goes to the newest in')
   state.activity(H.plugin('gamma'), nil)
-  becomes({ '# Installed', 'alpha.nvim', 'gamma', '# Load order', 'beta.nvim', 'oncy' }, 'both in')
+  becomes({ '# Installed', 'gamma', 'oncy', 'alpha.nvim', '# Load order', 'beta.nvim' }, 'gamma in, first')
+  H.eq(at(), 'gamma', 'and on to the next')
+
+  -- Moved by you, it stays where you put it.
+  H.press('G')
+  H.eq(at(), 'beta.nvim', 'you moved it')
+  state.activity(H.plugin('alpha.nvim'), 'installing')
+  becomes({ '# Working', 'alpha.nvim', '# Installed', 'gamma', 'oncy', '# Load order', 'beta.nvim' }, 'again')
+  state.activity(H.plugin('alpha.nvim'), nil)
+  becomes({ '# Installed', 'alpha.nvim', 'gamma', 'oncy', '# Load order', 'beta.nvim' }, 'alpha in, first')
+  H.eq(at(), 'beta.nvim', 'the cursor stays where you put it')
+
   events.emit('Installed', { names = names, failed = {}, ms = 1 })
   becomes(plain, 'the batch is done: each row as it always is')
   H.eq(
@@ -84,6 +104,15 @@ H.after_startup(function()
     true,
     'loaded, and how long: ' .. line_of('alpha.nvim')
   )
+  H.eq(at(), 'beta.nvim', 'with the cursor on the same plugin')
+
+  -- The next batch is followed again, and once it is over the cursor is back at the top.
+  events.emit('Installing', { names = { 'oncy' } })
+  becomes({ '# Installed', 'oncy', '# Load order', 'alpha.nvim', 'beta.nvim', 'gamma' }, 'a batch of one')
+  H.eq(at(), 'oncy', 'a new batch: the cursor follows it')
+  events.emit('Installed', { names = { 'oncy' }, failed = {}, ms = 1 })
+  becomes(plain, 'over')
+  H.eq({ at(), vim.fn.line('w0') }, { 'alpha.nvim', 1 }, 'back on the first, from the top')
 
   -- A check finds an update.
   H.commit(dir, 'one')

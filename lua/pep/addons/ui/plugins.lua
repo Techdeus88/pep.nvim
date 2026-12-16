@@ -9,7 +9,8 @@
 -- works on now (Working) and what has an update (Updates). The rest follow, under Load order.
 -- With none of those, no lines. While a batch of installs runs (batch.lua), its plugins are
 -- under Working or Installed, as far as they are, and say nothing of how they load until all
--- of them are in: then each row is as it always is.
+-- of them are in: then each row is as it always is. The newest in is the first under
+-- Installed, and the cursor follows it until you move it.
 --
 -- Open, its details hang below it: what pep does with it step by step, and where it is from.
 
@@ -615,6 +616,20 @@ function M.rows(ctx)
     installed[p.name] = g == 2 or nil
     table.insert(groups[g], p)
   end
+  -- The newest in first, right under what still installs, where you are looking; the cursor
+  -- goes to it (row.follow). Before any is in, to the first that installs.
+  local index = {} ---@type table<string, integer>
+  for i, p in ipairs(groups[2]) do
+    index[p.name] = i
+  end
+  table.sort(groups[2], function(a, b)
+    local fa, fb = batch.finished(a.name) or 0, batch.finished(b.name) or 0
+    if fa ~= fb then
+      return fa > fb
+    end
+    return index[a.name] < index[b.name]
+  end)
+  local follow = batch.on() and (groups[2][1] or groups[1][1]) or nil
   local headed = #groups[4] < #list
   local heads = {
     { 'Working', 'PepBusy' },
@@ -663,6 +678,7 @@ function M.rows(ctx)
       id = p.name,
       fold = p.name,
       open = open,
+      follow = p == follow or nil,
       { ' ' },
       { ctx.selected[p.name] and '✓ ' or '  ', 'PepMark' },
       { icon .. ' ', hl },
