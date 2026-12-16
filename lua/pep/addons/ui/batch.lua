@@ -1,13 +1,14 @@
 -- The batch of installs under way, for the Plugins view: while it runs, its plugins are
 -- installing (under Working) or installed (under Installed), and nothing else, so no row
--- shows how it loads until all of them are in. A batch ends once all of it is installed and,
--- on a first start, once pep has started it too (Done). Listening starts with the ui add-on,
--- which loads this file; the view only reads it.
+-- shows how it loads until all of them are in. A batch ends only once every plugin in it has
+-- said it is done installing: pep's install is over (Installed), pep has started what it
+-- installed (Done: on a first start, that comes after the whole install task), and no row
+-- still says installing. Listening starts with the ui add-on, which loads this file; the
+-- view only reads it.
 --
 -- Then, while the drawer shows, its rows take their places in load order still as installed,
--- and turn to what they are now one at a time, bottom up: first those that load at startup,
--- then those that load right after, then the rest. `pace` says how long each takes, from the
--- slow end of its range for a few to the quick end for ten or more.
+-- and turn to what they are now one at a time, top down, in load order. `pace` says how long
+-- each takes: the slow end for one, the quick end for twenty or more.
 
 local M = {}
 
@@ -24,9 +25,8 @@ function M.number()
   return number
 end
 
---- Each phase of the turn to how they are now, by where they load: ms per plugin, the
---- quickest and the slowest.
-M.pace = { now = { 300, 500 }, later = { 100, 300 }, trigger = { 50, 100 } }
+--- How long each row takes to turn to how it is now, in ms: the quickest and the slowest.
+M.pace = { 50, 300 }
 
 ---@type table<string, true>? by name: what still looks installed, once the batch is over
 local hidden
@@ -53,44 +53,37 @@ function M.lead()
 end
 
 --- How long each of `n` plugins takes to turn, in ms.
----@param range { [1]: integer, [2]: integer }
 ---@param n integer
 ---@return integer
-local function step(range, n)
-  local quick, slow = range[1], range[2]
-  return math.floor(slow - (slow - quick) * math.min(1, math.max(0, (n - 1) / 9)) + 0.5)
+local function step(n)
+  local quick, slow = M.pace[1], M.pace[2]
+  return math.floor(slow - (slow - quick) * math.min(1, math.max(0, (n - 1) / 19)) + 0.5)
 end
 
---- Turn the batch's rows, phase by phase, bottom up.
+--- Turn the batch's rows, one at a time, top down.
 ---@async
----@param phases string[][] names, top down, of now, later and the rest
-local function turn(phases)
+---@param list string[] names, in load order
+local function turn(list)
   local async = require('pep.async')
-  for i, kind in ipairs({ 'now', 'later', 'trigger' }) do
-    local list = phases[i]
-    local ms = step(M.pace[kind], #list)
-    for j = #list, 1, -1 do
-      lead = list[j]
-      async.sleep(ms)
-      if hidden then
-        hidden[list[j]] = nil
-      end
+  local ms = step(#list)
+  for _, name in ipairs(list) do
+    lead = name
+    async.sleep(ms)
+    if hidden then
+      hidden[name] = nil
     end
   end
   hidden, lead = nil, nil
 end
 
---- The batch's plugins, as the Plugins view lists them, in its three phases.
+--- The batch's plugins, in the order the Plugins view lists them: load order.
 ---@param batch table<string, true>
----@return string[][]
-local function phases(batch)
-  local view = require('pep.addons.ui.plugins')
-  local sorted, at = view.sorted(require('pep').plugins())
-  local list = { {}, {}, {} }
-  for _, p in ipairs(sorted) do
+---@return string[]
+local function in_order(batch)
+  local list = {}
+  for _, p in ipairs((require('pep.addons.ui.plugins').sorted(require('pep').plugins()))) do
     if batch[p.name] and p.state ~= 'failed' then
-      local where = at[p.name]
-      table.insert(list[where == 1 and 1 or where == 2 and 2 or 3], p.name)
+      list[#list + 1] = p.name
     end
   end
   return list
@@ -124,23 +117,30 @@ function M.start(me, visible)
   local events = require('pep.events')
   local started, installed = false, false
 
-  --- The batch is over.
+  --- End the batch, if every plugin in it has said it is done installing.
   local function over()
-    local batch = names --[[@as table<string, true>]]
+    if not (names and installed and started) then
+      return
+    end
+    local pep = require('pep')
+    for name in pairs(names) do
+      local p = pep.plugin(name)
+      if p and p.activity == 'installing' then
+        return
+      end
+    end
+    local batch = names
     names = nil
     if not visible() then
       return
     end
-    local list = phases(batch)
-    hidden = {}
-    for _, these in ipairs(list) do
-      for _, name in ipairs(these) do
-        hidden[name] = true
-      end
-    end
-    if next(hidden) == nil then
-      hidden = nil
+    local list = in_order(batch)
+    if #list == 0 then
       return
+    end
+    hidden = {}
+    for _, name in ipairs(list) do
+      hidden[name] = true
     end
     turning = me.task('turn', turn, list)
   end
@@ -164,19 +164,17 @@ function M.start(me, visible)
     if names and names[name] and d.from == 'installing' and d.to ~= 'installing' then
       count = count + 1
       finished[name] = count
+      -- The last one to say so may come after pep's own end of the install.
+      over()
     end
   end))
   me.defer(events.on('Installed', function()
     installed = true
-    if started and names then
-      over()
-    end
+    over()
   end))
   me.defer(events.on('Done', function()
     started = true
-    if installed and names then
-      over()
-    end
+    over()
   end))
   me.defer(function()
     names, hidden, lead = nil, nil, nil
