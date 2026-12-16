@@ -56,6 +56,7 @@ local heard = {
   'Done',
   'Report',
   'Message',
+  'Debug',
   'Phase',
   'Step',
   'Run',

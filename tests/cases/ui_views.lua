@@ -70,6 +70,7 @@ H.after_startup(function()
     return H.plugin('beta.nvim').state == 'loaded' and not H.plugin('gamma').activity
   end, 'startup')
   vim.o.columns, vim.o.lines = 100, 60
+  H.forget_done()
   pep.open()
 
   -- Dependencies: all that need it, whatever loaded it.

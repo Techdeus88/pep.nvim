@@ -1,5 +1,6 @@
 -- The Logs view: everything pep and vim.pack say, and each step pep takes, as it happens,
--- newest last. From the messages add-on; with that off, from this session's log file.
+-- newest last. From the messages add-on, and with debug on, pep's debug lines among them, in
+-- the order they happened; with the add-on off, from this session's log file.
 
 local cells = require('pep.addons.ui.cells')
 
@@ -30,6 +31,7 @@ local tags = {
 ---@field source string
 ---@field plugin? string
 ---@field msg string
+---@field debug? boolean a debug line
 
 --- This session's log file, read: what there is without the messages add-on.
 ---@return pep.ui.Line[]
@@ -54,29 +56,66 @@ local function from_file()
   return res
 end
 
+---@param m pep.Message
+---@return pep.ui.Line
+local function from_message(m)
+  return { time = os.date('%H:%M:%S', m.time), level = m.level, source = m.source, plugin = m.plugin, msg = m.msg }
+end
+
+---@param d pep.DebugLine
+---@return pep.ui.Line
+local function from_debug(d)
+  return { time = os.date('%H:%M:%S', d.time), level = levels.DEBUG, source = d.scope, msg = d.msg, debug = true }
+end
+
 ---@return pep.ui.Line[]
 local function lines()
   local pep = require('pep')
   if not pep.messages then
     return from_file()
   end
-  return vim.tbl_map(function(m) ---@param m pep.Message
-    return { time = os.date('%H:%M:%S', m.time), level = m.level, source = m.source, plugin = m.plugin, msg = m.msg }
-  end, pep.messages())
+  local messages = pep.messages()
+  local log = require('pep.log')
+  if not log.debug_on then
+    return vim.tbl_map(from_message, messages)
+  end
+  -- Both are oldest first: take whichever came first. A debug line goes before a message of
+  -- the same ms, as the event's line goes before what its subscribers made of it.
+  local debug = log.debug_lines()
+  local res = {}
+  local i, j = 1, 1
+  while i <= #messages or j <= #debug do
+    local m, d = messages[i], debug[j]
+    if d and (not m or d.ms <= (m.ms or math.huge)) then
+      res[#res + 1] = from_debug(d)
+      j = j + 1
+    else
+      res[#res + 1] = from_message(m)
+      i = i + 1
+    end
+  end
+  return res
 end
 
 ---@return integer
 function M.count()
   local pep = require('pep')
-  return pep.messages and #pep.messages() or 0
+  if not pep.messages then
+    return 0
+  end
+  local log = require('pep.log')
+  return #pep.messages() + (log.debug_on and log.debug_count() or 0)
 end
 
 ---@return pep.Row[]
 function M.rows()
   local rows = {}
   for n, m in ipairs(lines()) do
-    local tag = tags[m.source] or { m.source, 'PepText' }
-    local hl = m.level >= levels.WARN and level_hl[m.level] or m.level == levels.INFO and 'PepNameWaiting' or 'PepText'
+    local tag = m.debug and { m.source, 'PepDim' } or tags[m.source] or { m.source, 'PepText' }
+    local hl = m.debug and 'PepDim'
+      or m.level >= levels.WARN and level_hl[m.level]
+      or m.level == levels.INFO and 'PepNameWaiting'
+      or 'PepText'
     for i, text in ipairs(vim.split(m.msg, '\n')) do
       local row ---@type pep.Row
       if i == 1 then

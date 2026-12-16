@@ -65,6 +65,8 @@ M.names = {
   Report = true, -- { msg, level, plugin?, source?, shown? }    pep has something to tell the user; plugin: the name
   --                                                    it is about. A subscriber that shows it sets handled = true
   Message = true, -- pep.Message                        the messages add-on kept a message
+  Debug = true, -- {}                                   with debug on, new debug lines: pep.log.debug_lines();
+  --                                                    one a burst, only while something listens
   Answer = true, -- { name, on }                        someone answers `name` from now on, or no longer
 }
 
@@ -167,8 +169,8 @@ function M.on(name, fn, opts)
   return sub.off
 end
 
--- Events too frequent for a debug line each.
-local quiet_events = { Progress = true, BuildOutput = true, Report = true, Message = true }
+-- Events too frequent for a debug line each; Debug tells of debug lines, so it never has one.
+local quiet_events = { Progress = true, BuildOutput = true, Report = true, Message = true, Debug = true }
 
 ---@param list? pep.Sub[]
 ---@param name string
@@ -239,7 +241,8 @@ function M.has(name)
   return (a ~= nil and #a > 0) or (b ~= nil and #b > 0)
 end
 
---- Events, for a task to read in order: `next()` gives { name, data }. The payload is the
+--- Events, for a task to read in order: `next()` gives { name, data, time, ms }, time and ms
+--- from when it was sent: os.time() and pep.log's ms(). The payload is the
 --- one the subscribers had; by the time it is read, what it points at may have moved on.
 ---@param names string[]
 ---@return pep.Stream stream close() ends the subscription too
@@ -248,7 +251,7 @@ function M.stream(names)
   local offs = {}
   for _, name in ipairs(names) do
     offs[#offs + 1] = M.on(name, function(data, event)
-      s.push({ event, data })
+      s.push({ event, data, os.time(), logs.ms() })
     end)
   end
   local close = s.close

@@ -61,6 +61,7 @@ H.after_startup(function()
   end, 'beta')
   local before = { wins = #vim.api.nvim_list_wins(), bufs = #vim.api.nvim_list_bufs() }
 
+  H.forget_done()
   vim.cmd('Pep')
   H.eq(vim.bo.filetype, 'pep', 'the bare :Pep opens it')
   local names = {}

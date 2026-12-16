@@ -8,7 +8,9 @@
 -- With debug on, every step pep takes goes there too, from setup() until the last plugin
 -- loads: debug lines name the part of pep they come from. Turn it on with
 -- setup({ debug = true }), or, to see the steps before setup() reads its options, with
--- vim.g.pep_debug = true or $PEP_DEBUG=1.
+-- vim.g.pep_debug = true or $PEP_DEBUG=1. The newest M.history of them are kept in memory as
+-- well, for the drawer's Logs view: M.debug_lines(). Each burst of them is told of with the
+-- Debug event, which nothing else sends and nothing logs.
 
 local async = require('pep.async')
 
@@ -78,6 +80,70 @@ M.debug_on = vim.g.pep_debug == true or (vim.env.PEP_DEBUG or '') ~= '' and vim.
 -- When pep loaded: each line says how long after that it came.
 local t0 = uv.hrtime()
 
+--- The ms since pep loaded: the clock of each line, in the file and in memory, and of
+--- each message, so the two can be put in the order they happened.
+---@return number
+function M.ms()
+  return (uv.hrtime() - t0) / 1e6
+end
+
+--- How many debug lines are kept in memory, the newest.
+M.history = 5000
+
+---@class pep.DebugLine
+---@field time integer os.time()
+---@field ms number M.ms()
+---@field scope string
+---@field msg string
+
+-- The debug lines kept, in a ring: once it is full, the newest takes the place of the
+-- oldest, at `first`, and nothing shifts.
+---@type pep.DebugLine[]
+local ring = {}
+local first = 1
+
+---@param line pep.DebugLine
+local function remember(line)
+  if M.history < 1 then
+    return
+  elseif #ring < M.history then
+    ring[#ring + 1] = line
+  else
+    ring[first] = line
+    first = first % #ring + 1
+  end
+end
+
+--- The debug lines kept, oldest first.
+---@return pep.DebugLine[]
+function M.debug_lines()
+  local res = {}
+  for i = 0, #ring - 1 do
+    res[#res + 1] = ring[(first - 1 + i) % #ring + 1]
+  end
+  return res
+end
+
+--- How many debug lines are kept.
+---@return integer
+function M.debug_count()
+  return #ring
+end
+
+-- One Debug event a burst, once back on the main loop, and only while something listens.
+local signalled = false
+local function signal()
+  local events = package.loaded['pep.events']
+  if signalled or not (events and events.has('Debug')) then
+    return
+  end
+  signalled = true
+  vim.schedule(function()
+    signalled = false
+    events.emit('Debug')
+  end)
+end
+
 ---@type string[]
 local pending = {}
 ---@type vim.async.Task?
@@ -144,18 +210,21 @@ vim.api.nvim_create_autocmd('VimLeave', {
 ---@param level string such as 'INFO'
 ---@param scope string the part of pep, such as 'loader', or the plugin
 ---@param msg string
-function M.log(level, scope, msg)
+---@param ms? number M.ms(), when the caller has it already
+---@return integer s the time, os.time()
+function M.log(level, scope, msg, ms)
   local s, us = uv.gettimeofday()
   push(
     ('%s.%03d +%9.1fms %-5s [%s] %s'):format(
       os.date('%H:%M:%S', s),
       math.floor((us or 0) / 1000),
-      (uv.hrtime() - t0) / 1e6,
+      ms or M.ms(),
       level,
       scope,
       msg
     )
   )
+  return s
 end
 
 ---@param v any
@@ -206,7 +275,9 @@ function M.debug(scope, fmt, ...)
   if not ok then
     msg = fmt .. ' ' .. table.concat(vim.tbl_map(tostring, args), ' ')
   end
-  M.log('DEBUG', scope, msg)
+  local ms = M.ms()
+  remember({ time = M.log('DEBUG', scope, msg, ms), ms = ms, scope = scope, msg = msg })
+  signal()
 end
 
 return M

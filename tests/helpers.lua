@@ -147,11 +147,26 @@ function H.row_name(line)
     'getting',
     'loading',
     'deleted',
+    -- What it just finished with, or failed to.
+    'installed',
+    'updated',
+    'built',
+    '%l+ failed',
   }) do
     rest = rest and rest:gsub('^' .. word .. ' ', '')
   end
   local name = rest and (rest .. ' '):match('^([%w_.-]+) ')
   return name and not tonumber(name) and name or nil
+end
+
+--- Let the Plugins view forget what pep just finished, as if the drawer had shown it and
+--- opened again: for a case that opens it after startup installed, about something else.
+function H.forget_done()
+  local recent = require('pep.addons.ui.recent')
+  for _, p in ipairs(require('pep').plugins()) do
+    recent.show(p.name)
+  end
+  recent.opened()
 end
 
 --- Write `lines` to `path`; relative paths are under the config dir.

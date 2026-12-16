@@ -11,6 +11,7 @@
 
 local async = require('pep.async')
 local events = require('pep.events')
+local log = require('pep.log')
 local state = require('pep.state')
 
 local levels = vim.log.levels
@@ -22,6 +23,7 @@ local levels = vim.log.levels
 
 ---@class pep.Message
 ---@field time integer os.time()
+---@field ms number pep.log's ms(): it orders messages among the debug lines
 ---@field kind 'report'|'notice'|'progress'|'step' pep told you; vim.pack or git did; how far it is; a step pep took
 ---@field level integer vim.log.levels
 ---@field msg string
@@ -91,12 +93,14 @@ local steps = {
 ---@param name string
 ---@param d table
 ---@param time integer
+---@param ms number
 ---@return pep.Message?
-local function message(name, d, time)
+local function message(name, d, time, ms)
   if name == 'Report' then
     local shown = d.handled or d.shown
     return {
       time = time,
+      ms = ms,
       kind = 'report',
       level = d.level,
       msg = d.msg,
@@ -106,11 +110,12 @@ local function message(name, d, time)
     }
   elseif name == 'Said' then
     local plugin = d.name and state.plugins[d.name] and d.name or nil
-    return vim.tbl_extend('force', { time = time, plugin = plugin }, d)
+    return vim.tbl_extend('force', { time = time, ms = ms, plugin = plugin }, d)
   elseif name == 'Progress' then
     local count = d.total and (' (%d/%d)'):format(d.done or 0, d.total) or ''
     return {
       time = time,
+      ms = ms,
       kind = 'progress',
       level = levels.INFO,
       msg = d.title .. count,
@@ -124,7 +129,10 @@ local function message(name, d, time)
     }
   end
   local msg, plugin = steps[name](d)
-  return msg and { time = time, kind = 'step', level = levels.DEBUG, msg = msg, source = name, plugin = plugin } or nil
+  if not msg then
+    return nil
+  end
+  return { time = time, ms = ms, kind = 'step', level = levels.DEBUG, msg = msg, source = name, plugin = plugin }
 end
 
 --- `text` on one line that fits the screen's width without a prompt.
@@ -157,11 +165,11 @@ local function show(m)
 end
 
 --- The messages in a split, the newest last.
----@param log pep.Message[]
-local function open(log)
+---@param list pep.Message[]
+local function open(list)
   local names = { [0] = 'TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR' }
   local lines = {}
-  for _, m in ipairs(log) do
+  for _, m in ipairs(list) do
     local from = ('%s  %-5s  %-8s  '):format(os.date('%H:%M:%S', m.time), names[m.level] or '', m.source)
     for i, line in ipairs(vim.split(m.msg, '\n')) do
       lines[#lines + 1] = (i == 1 and from or (' '):rep(#from)) .. line
@@ -250,7 +258,7 @@ return function(me, opts)
   ---@param item { [1]: string, [2]: table }
   ---@return pep.Message? m, 'show'|'progress'|'keep'|nil what
   local function keep(item)
-    local m = message(item[1], item[2], item[3] or os.time())
+    local m = message(item[1], item[2], item[3] or os.time(), item[4] or log.ms())
     if not m then
       return
     end
@@ -305,7 +313,7 @@ return function(me, opts)
   end)
   for _, name in ipairs({ 'Report', 'Said' }) do
     me.answer(name, function(d)
-      queue.push({ name, d, os.time() })
+      queue.push({ name, d, os.time(), log.ms() })
     end)
   end
   me.offer('messages', kept)

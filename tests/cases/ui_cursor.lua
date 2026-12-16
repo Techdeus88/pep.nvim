@@ -47,6 +47,7 @@ local function run()
   H.wait(function()
     return H.plugin('beta.nvim').state == 'loaded'
   end, 'beta')
+  H.forget_done()
   typed(':Pep<CR>', 400)
 
   on('', 'alpha.nvim', 'as it opens')

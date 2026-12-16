@@ -5,12 +5,16 @@
 -- how far that is: always a bar, and a percent where that is known.
 --
 -- The first line says which of them show, and how many those are: all, or one of `filters`.
+-- Of those, what asks to be seen comes first, each kind under a line that names it: what pep
+-- works on now (Working), what it just finished with (Just done, see recent.lua), and what
+-- has an update (Updates). The rest follow, under Load order. With none of those, no lines.
 --
 -- Open, its details hang below it: what pep does with it step by step, and where it is from.
 
 local cells = require('pep.addons.ui.cells')
 local disk = require('pep.disk')
 local handler = require('pep.handler')
+local recent = require('pep.addons.ui.recent')
 
 local M = { name = 'Plugins', numbered = true }
 
@@ -239,6 +243,24 @@ local function doing(p, updates)
   end
   local src = (p.src or ''):gsub('^https://github%.com/', ''):gsub('%.git$', '')
   return { { src, 'PepDim' } }
+end
+
+--- How what pep just finished with it went, where what loads it would be.
+---@param d pep.ui.Done
+---@return { [1]: string, [2]: string? }[]
+local function finished(d)
+  if not d.ok then
+    local why = (d.err or 'see Logs'):match('[^\n]*'):gsub('%S+:%d+: ', '')
+    return { { why, 'PepFailed' } }
+  elseif d.what == 'updated' then
+    -- Where it is now is in the commit column.
+    local parts = { { 'from ' .. (d.from or '?'):sub(1, 7), 'PepText' } }
+    if d.commits and d.commits > 0 then
+      parts[2] = { (' · %d commit%s'):format(d.commits, d.commits == 1 and '' or 's'), 'PepDim' }
+    end
+    return parts
+  end
+  return {}
 end
 
 --- What loads it, with what did underlined.
@@ -591,15 +613,52 @@ function M.rows(ctx)
     end
   end
 
+  -- What asks to be seen first, each kind together, in load order within it.
+  local groups = { {}, {}, {}, {} } ---@type pep.Plugin[][] working, just done, updates, the rest
+  for _, p in ipairs(list) do
+    local g = (p.activity or p.state == 'loading') and 1 or recent.get(p.name) and 2 or updates[p.name] and 3 or 4
+    table.insert(groups[g], p)
+  end
+  local headed = #groups[4] < #list
+  local heads = {
+    { 'Working', 'PepBusy' },
+    { 'Just done', 'PepLoaded' },
+    { 'Updates', 'PepUpdate' },
+    { 'Load order', 'PepSection' },
+  }
+  list = {}
+  local first = {} ---@type table<integer, integer> where each group begins in `list`
+  for g, these in ipairs(groups) do
+    first[#list + 1] = #these > 0 and g or nil
+    vim.list_extend(list, these)
+  end
+
   -- One after the other, a space between. What loads a plugin is cut where that would push
   -- its time off the window; in a narrow one the bar goes first, then the commit.
   local bar_cells = width >= 92 and 16 or width >= 72 and 8 or 0
   for i, p in ipairs(list) do
+    local g = first[i]
+    if headed and g then
+      local n = #groups[g]
+      rows[#rows + 1] = {
+        skip = true,
+        { '   ' },
+        { heads[g][1], heads[g][2] },
+        { ' ' .. n, 'PepDim' },
+        { g == 3 and '   u updates one, U all' or '', 'PepDim' },
+      }
+    end
     local icon, word, hl = M.status(p)
     -- The icon says it, but for these: the spinner turns for all pep does, and a deleted
     -- plugin's row is otherwise as it was.
     local busy = p.activity ~= nil or p.state == 'loading'
     local said = (busy or word == 'deleted') and word .. ' ' or ''
+    local fresh = not busy and recent.show(p.name) or nil
+    local said_hl = hl
+    if fresh then
+      said = (fresh.ok and fresh.what or fresh.what .. ' failed') .. ' '
+      said_hl = fresh.ok and 'PepLoaded' or 'PepFailed'
+    end
     local open = ctx.open[p.name] == true
     ---@type pep.Row
     local row = {
@@ -611,7 +670,8 @@ function M.rows(ctx)
       open = open,
       { ' ' },
       { ctx.selected[p.name] and '✓ ' or '  ', 'PepMark' },
-      { icon .. ' ' .. said, hl },
+      { icon .. ' ', hl },
+      { said, said_hl },
       { p.name, name_hl(p) },
       { ' ' },
     }
@@ -635,7 +695,10 @@ function M.rows(ctx)
       end
     end
 
-    local why = p.activity and doing(p, updates) or loads(p, needed_by)
+    local why = p.activity and doing(p, updates) or fresh and finished(fresh) or loads(p, needed_by)
+    if fresh and #why == 0 then
+      why = loads(p, needed_by)
+    end
     vim.list_extend(row, cells.clip(why, width - cells.width(row) - cells.width(took) - 1))
     vim.list_extend(row, took)
     rows[#rows + 1] = row
