@@ -119,8 +119,9 @@ end
 ---@param cond fun(): boolean
 ---@param what string
 ---@param ms? integer
-function H.wait(cond, what, ms)
-  if not vim.wait(ms or 5000, cond, 10) then
+---@param every? integer how often to look, in ms; default 10
+function H.wait(cond, what, ms, every)
+  if not vim.wait(ms or 5000, cond, every or 10) then
     error('timed out waiting for ' .. what, 2)
   end
 end

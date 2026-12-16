@@ -348,7 +348,7 @@ function M.open(me, enter, spans)
   local rested = 1 -- the line the cursor was on last
   -- Whether the cursor goes where the view says (row.follow): until you move it, and again
   -- once there is something new to follow.
-  local follow, following = true, false
+  local follow, following = true, nil ---@type boolean, integer? what it follows now
 
   --- Have the cursor rest where it may, after it moved.
   local function settle()
@@ -540,10 +540,11 @@ function M.open(me, enter, spans)
     local back = false
     if tab == 1 then
       -- Over while it still followed: the view as it is now, from its top.
-      back = follow and following and lead == nil
+      back = follow and following ~= nil and lead == nil
       -- Something new to follow follows again, whatever you did before it.
-      follow = follow or (lead ~= nil and not following)
-      following = lead ~= nil
+      local now = lead and at[lead].follow
+      follow = follow or (now ~= nil and now ~= following)
+      following = now
     end
     if lead and follow then
       line, was = lead, nil
@@ -562,9 +563,12 @@ function M.open(me, enter, spans)
     line = nearest(line, line) or line
     rested = line
     api.nvim_win_set_cursor(win, { line, 0 })
-    if back then
+    -- Back at the top, or following what fits in view from there: the view stays put.
+    if back or (lead and follow and line <= api.nvim_win_get_height(win)) then
       api.nvim_win_call(win, function()
-        vim.fn.winrestview({ topline = 1 })
+        if vim.fn.line('w0') > 1 then
+          vim.fn.winrestview({ topline = 1 })
+        end
       end)
     end
     draw_cursor()

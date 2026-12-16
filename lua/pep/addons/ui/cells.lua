@@ -12,7 +12,8 @@ local M = {}
 ---@field fold? string what <Enter> opens or closes here: the id of the row it hangs from
 ---@field hl? string the highlight group of the whole line
 ---@field open? boolean whether that is open now
----@field follow? true the cursor goes here, as this row changes, until you move it
+---@field follow? integer the cursor goes here, as this row changes, until you move it; a new
+---number is something new to follow, and follows again
 
 ---@class pep.Ctx what a view draws from
 ---@field width integer the window's

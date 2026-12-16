@@ -9,8 +9,8 @@
 -- works on now (Working) and what has an update (Updates). The rest follow, under Load order.
 -- With none of those, no lines. While a batch of installs runs (batch.lua), its plugins are
 -- under Working or Installed, as far as they are, and say nothing of how they load until all
--- of them are in: then each row is as it always is. The newest in is the first under
--- Installed, and the cursor follows it until you move it.
+-- of them are in. The newest in is the first under Installed, and the cursor follows it until
+-- you move it. Then the rows turn, one by one, to what they are now: see batch.lua.
 --
 -- Open, its details hang below it: what pep does with it step by step, and where it is from.
 
@@ -608,12 +608,16 @@ function M.rows(ctx)
     if batch.has(p.name) and p.state ~= 'failed' then
       -- Its load is no news until the batch is done: it stays where it is.
       g = p.activity and 1 or 2
+    elseif batch.hidden(p.name) and not p.activity then
+      -- Waits its turn, loading or not.
+      g = 4
     elseif busy then
       g = 1
     elseif updates[p.name] then
       g = 3
     end
-    installed[p.name] = g == 2 or nil
+    -- Its batch is over and it waits its turn: where it is now, as it was in the batch.
+    installed[p.name] = (g == 2 or g == 4 and batch.hidden(p.name)) or nil
     table.insert(groups[g], p)
   end
   -- The newest in first, right under what still installs, where you are looking; the cursor
@@ -630,6 +634,10 @@ function M.rows(ctx)
     return index[a.name] < index[b.name]
   end)
   local follow = batch.on() and (groups[2][1] or groups[1][1]) or nil
+  local lead = batch.lead()
+  for _, p in ipairs(lead and list or {}) do
+    follow = p.name == lead and p or follow
+  end
   local headed = #groups[4] < #list
   local heads = {
     { 'Working', 'PepBusy' },
@@ -678,7 +686,7 @@ function M.rows(ctx)
       id = p.name,
       fold = p.name,
       open = open,
-      follow = p == follow or nil,
+      follow = p == follow and batch.number() or nil,
       { ' ' },
       { ctx.selected[p.name] and '✓ ' or '  ', 'PepMark' },
       { icon .. ' ', hl },
@@ -727,7 +735,7 @@ function M.moving()
       return true
     end
   end
-  return false
+  return batch.turning()
 end
 
 return M

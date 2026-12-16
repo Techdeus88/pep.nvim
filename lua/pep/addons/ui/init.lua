@@ -26,7 +26,9 @@ local batches = require('pep.addons.ui.batch')
 ---@param me pep.Me
 return function(me)
   local drawer ---@type pep.Drawer?
-  batches.start(me)
+  batches.start(me, function()
+    return drawer ~= nil and drawer.visible()
+  end)
 
   -- What ran and when, for the Profile view. Run inside each emit, not read later: a Run says
   -- only how long it took, so it began that long before now.

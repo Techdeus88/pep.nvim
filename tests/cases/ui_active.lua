@@ -98,21 +98,58 @@ H.after_startup(function()
   H.eq(at(), 'beta.nvim', 'the cursor stays where you put it')
 
   events.emit('Installed', { names = names, failed = {}, ms = 1 })
-  becomes(plain, 'the batch is done: each row as it always is')
-  H.eq(
-    line_of('alpha.nvim'):find('● alpha.nvim .* → ') ~= nil,
-    true,
-    'loaded, and how long: ' .. line_of('alpha.nvim')
-  )
+  becomes(plain, 'the batch is done: each row where it always is')
+  H.wait(function()
+    return line_of('alpha.nvim'):find('● alpha.nvim .* → ') ~= nil
+  end, 'alpha to turn: loaded, and how long: ' .. line_of('alpha.nvim'))
   H.eq(at(), 'beta.nvim', 'with the cursor on the same plugin')
 
-  -- The next batch is followed again, and once it is over the cursor is back at the top.
-  events.emit('Installing', { names = { 'oncy' } })
-  becomes({ '# Installed', 'oncy', '# Load order', 'alpha.nvim', 'beta.nvim', 'gamma' }, 'a batch of one')
-  H.eq(at(), 'oncy', 'a new batch: the cursor follows it')
-  events.emit('Installed', { names = { 'oncy' }, failed = {}, ms = 1 })
-  becomes(plain, 'over')
-  H.eq({ at(), vim.fn.line('w0') }, { 'alpha.nvim', 1 }, 'back on the first, from the top')
+  -- Over, the rows turn to how they are now one at a time: now, later, then the rest, each
+  -- bottom up, the fewer the slower. Here: 500ms, 300ms, then 100ms twice.
+  local all = { 'alpha.nvim', 'beta.nvim', 'gamma', 'oncy' }
+  events.emit('Installing', { names = all })
+  becomes({ '# Installed', 'alpha.nvim', 'beta.nvim', 'gamma', 'oncy' }, 'a batch of all four')
+  H.eq(at(), 'alpha.nvim', 'a new batch: the cursor follows it again')
+  events.emit('Installed', { names = all, failed = {}, ms = 1 })
+  local start, turned, left = vim.uv.hrtime(), {}, {}
+  for _, name in ipairs(all) do
+    left[name] = true
+  end
+  local cursor_on = {}
+  local batch = require('pep.addons.ui.batch')
+  -- When each turns, read where it is decided: the screen shows it at its next draw.
+  H.wait(function()
+    for name in pairs(left) do
+      if not batch.hidden(name) then
+        left[name] = nil
+        turned[#turned + 1] = { name, (vim.uv.hrtime() - start) / 1e6 }
+      elseif not cursor_on[1] and line_of(name) == vim.api.nvim_get_current_line() then
+        cursor_on[1] = name
+      end
+    end
+    return next(left) == nil
+  end, 'all of them to turn', 5000, 2)
+  H.wait(function()
+    return not vim.api.nvim_buf_get_lines(0, 0, -1, false)[4]:find('installed', 1, true)
+      and line_of('gamma'):find('○ gamma', 1, true) ~= nil
+  end, 'the screen to show them as they are now')
+  H.eq(
+    vim.tbl_map(function(t)
+      return t[1]
+    end, turned),
+    { 'alpha.nvim', 'beta.nvim', 'oncy', 'gamma' },
+    'now, later, then the rest bottom up'
+  )
+  H.eq(cursor_on[1], 'alpha.nvim', 'the cursor on the one that turns next')
+  local gaps = { turned[1][2], turned[2][2] - turned[1][2], turned[3][2] - turned[2][2], turned[4][2] - turned[3][2] }
+  local floor = { 480, 280, 90, 90 }
+  for i, gap in ipairs(gaps) do
+    H.eq(gap >= floor[i], true, ('step %d took %.0fms, at least %dms'):format(i, gap, floor[i]))
+  end
+  H.eq(gaps[1] > gaps[2] and gaps[2] > gaps[3], true, ('slower first: %s'):format(vim.inspect(gaps)))
+  H.wait(function()
+    return at() == 'alpha.nvim' and vim.fn.line('w0') == 1
+  end, 'the cursor back on the first, from the top')
 
   -- A check finds an update.
   H.commit(dir, 'one')
