@@ -347,8 +347,8 @@ function M.open(me, enter, spans)
 
   local rested = 1 -- the line the cursor was on last
   -- Whether the cursor goes where the view says (row.follow): until you move it, and again
-  -- once there is something new to follow.
-  local follow, following = true, nil ---@type boolean, integer? what it follows now
+  -- once there is something new to follow (a new batch).
+  local follow, following, followed = true, nil, nil ---@type boolean, integer?, integer? now, last
 
   --- Have the cursor rest where it may, after it moved.
   local function settle()
@@ -543,8 +543,8 @@ function M.open(me, enter, spans)
       back = follow and following ~= nil and lead == nil
       -- Something new to follow follows again, whatever you did before it.
       local now = lead and at[lead].follow
-      follow = follow or (now ~= nil and now ~= following)
-      following = now
+      follow = follow or (now ~= nil and now ~= followed)
+      following, followed = now, now or followed
     end
     if lead and follow then
       line, was = lead, nil

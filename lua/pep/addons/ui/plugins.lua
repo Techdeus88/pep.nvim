@@ -7,10 +7,10 @@
 -- The first line says which of them show, and how many those are: all, or one of `filters`.
 -- Of those, what asks to be seen comes first, each kind under a line that names it: what pep
 -- works on now (Working) and what has an update (Updates). The rest follow, under Load order.
--- With none of those, no lines. While a batch of installs runs (batch.lua), its plugins are
--- under Working or Installed, as far as they are, and say nothing of how they load until all
--- of them are in. The newest in is the first under Installed, and the cursor follows it until
--- you move it. Then the rows turn, one by one, to what they are now: see batch.lua.
+-- With none of those, no lines. While a batch of installs runs (batch.lua), no row moves: each
+-- stays in load order and says only how far its plugin is, queued, installing or installed,
+-- and the cursor is on the first not in yet, until you move it. Once all are in, the rows turn
+-- one by one to what they are now, and the cursor goes with them: see batch.lua.
 --
 -- Open, its details hang below it: what pep does with it step by step, and where it is from.
 
@@ -20,6 +20,13 @@ local handler = require('pep.handler')
 local batch = require('pep.addons.ui.batch')
 
 local M = { name = 'Plugins', numbered = true }
+
+--- Whether it shows as loaded: it did, and its row does not wait for the rest of its batch.
+---@param p pep.Plugin
+---@return boolean
+local function shows_loaded(p)
+  return p.state == 'loaded' and not batch.waits(p.name)
+end
 
 -- What loads a plugin, in the order that happens.
 ---@type { [1]: string, [2]: string, [3]: string }[] kind, icon, highlight
@@ -72,7 +79,7 @@ end
 
 --- Plugins in load order: those that loaded, as they did, then the rest as they will: now,
 --- later, then by trigger. A dependency loads right before the first that needs it, whatever
---- its own spec says.
+--- its own spec says. One in a batch of installs is with the rest until its row turns.
 ---@param list pep.Plugin[]
 ---@return pep.Plugin[]
 ---@return table<string, integer> at by name: with what it loads, as `place`
@@ -97,9 +104,10 @@ function M.sorted(list)
   end
   local res = vim.list_slice(list)
   table.sort(res, function(a, b)
-    if (a.state == 'loaded') ~= (b.state == 'loaded') then
-      return a.state == 'loaded'
-    elseif a.state == 'loaded' and a.order ~= b.order then
+    local la, lb = shows_loaded(a), shows_loaded(b)
+    if la ~= lb then
+      return la
+    elseif la and a.order ~= b.order then
       return (a.order or math.huge) < (b.order or math.huge)
     end
     if at[a.name] ~= at[b.name] then
@@ -136,14 +144,14 @@ M.filters = {
     name = 'Loaded',
     none = 'None has loaded yet.',
     has = function(p)
-      return p.state == 'loaded'
+      return shows_loaded(p)
     end,
   },
   {
     name = 'Waiting',
     none = 'None waits: all that are on have loaded.',
     has = function(p)
-      return p.state ~= 'loaded' and p.state ~= 'disabled'
+      return not shows_loaded(p) and p.state ~= 'disabled'
     end,
   },
   {
@@ -599,49 +607,24 @@ function M.rows(ctx)
     end
   end
 
-  -- What asks to be seen first, each kind together, in load order within it.
-  local groups = { {}, {}, {}, {} } ---@type pep.Plugin[][] working, installed, updates, the rest
-  local installed = {} ---@type table<string, true> in the batch under way, and in
+  -- What asks to be seen first, each kind together, in load order within it. While a batch of
+  -- installs runs, or its rows turn, none moves: each is where it is in load order.
+  local fixed = batch.on() or batch.turning()
+  local groups = { {}, {}, {} } ---@type pep.Plugin[][] working, updates, the rest
+  local installed = {} ---@type table<string, true> in its batch, and says no more than that
   for _, p in ipairs(list) do
-    local busy = p.activity or p.state == 'loading'
-    local g = 4
-    if batch.has(p.name) and p.state ~= 'failed' then
-      -- Its load is no news until the batch is done: it stays where it is.
-      g = p.activity and 1 or 2
-    elseif batch.hidden(p.name) and not p.activity then
-      -- Waits its turn, loading or not.
-      g = 4
-    elseif busy then
+    local g = 3
+    if not fixed and (p.activity or p.state == 'loading') then
       g = 1
-    elseif updates[p.name] then
-      g = 3
+    elseif not fixed and updates[p.name] then
+      g = 2
     end
-    -- Its batch is over and it waits its turn: where it is now, as it was in the batch.
-    installed[p.name] = (g == 2 or g == 4 and batch.hidden(p.name)) or nil
+    installed[p.name] = not p.activity and p.state ~= 'failed' and batch.installed(p.name) or nil
     table.insert(groups[g], p)
   end
-  -- The newest in first, right under what still installs, where you are looking; the cursor
-  -- goes to it (row.follow). Before any is in, to the first that installs.
-  local index = {} ---@type table<string, integer>
-  for i, p in ipairs(groups[2]) do
-    index[p.name] = i
-  end
-  table.sort(groups[2], function(a, b)
-    local fa, fb = batch.finished(a.name) or 0, batch.finished(b.name) or 0
-    if fa ~= fb then
-      return fa > fb
-    end
-    return index[a.name] < index[b.name]
-  end)
-  local follow = batch.on() and (groups[2][1] or groups[1][1]) or nil
-  local lead = batch.lead()
-  for _, p in ipairs(lead and list or {}) do
-    follow = p.name == lead and p or follow
-  end
-  local headed = #groups[4] < #list
+  local headed = #groups[3] < #list
   local heads = {
     { 'Working', 'PepBusy' },
-    { 'Installed', 'PepLoaded' },
     { 'Updates', 'PepUpdate' },
     { 'Load order', 'PepSection' },
   }
@@ -650,6 +633,21 @@ function M.rows(ctx)
   for g, these in ipairs(groups) do
     first[#list + 1] = #these > 0 and g or nil
     vim.list_extend(list, these)
+  end
+  -- Where the cursor goes (row.follow): while the batch runs, the first row not in yet; while
+  -- the rows turn, the one that turns next, then each that just did.
+  local follow ---@type pep.Plugin?
+  local lead = batch.lead()
+  for _, p in ipairs(list) do
+    if batch.on() then
+      if batch.has(p.name) and p.state ~= 'failed' and not installed[p.name] then
+        follow = p
+        break
+      end
+    elseif p.name == lead then
+      follow = p
+      break
+    end
   end
 
   -- One after the other, a space between. What loads a plugin is cut where that would push
@@ -664,7 +662,7 @@ function M.rows(ctx)
         { '   ' },
         { heads[g][1], heads[g][2] },
         { ' ' .. n, 'PepDim' },
-        { g == 3 and '   u updates one, U all' or '', 'PepDim' },
+        { g == 2 and '   u updates one, U all' or '', 'PepDim' },
       }
     end
     local icon, word, hl = M.status(p)
@@ -673,7 +671,7 @@ function M.rows(ctx)
     local busy = p.activity ~= nil or p.state == 'loading' and not installed[p.name]
     local said = (busy or word == 'deleted') and word .. ' ' or ''
     local said_hl, name = hl, name_hl(p)
-    -- In: that is all there is to say of it until the rest of its batch are too.
+    -- In: that is all there is to say of it until its row turns.
     if installed[p.name] then
       icon, hl, said, said_hl, name = '·', 'PepReady', 'installed ', 'PepLoaded', 'PepName'
     end

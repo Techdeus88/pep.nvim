@@ -84,16 +84,16 @@ M.opts = nil
 -- The type each option accepts. Used for validation and error messages.
 ---@type table<string, string[]>
 local option_types = {
+  addons = { 'table', 'boolean' },
   build_timeout = { 'number' },
   colorscheme = { 'string' },
   confirm = { 'boolean' },
-  module = { 'boolean' },
   debug = { 'boolean' },
-  addons = { 'table', 'boolean' },
-  self = { 'boolean', 'table' },
   defer = { 'boolean', 'function' },
   dev = { 'string' },
   disable_runtime = { 'table', 'string' },
+  module = { 'boolean' },
+  self = { 'boolean', 'table' },
   specs = { 'table', 'string' },
   start_time = { 'number' },
 }
