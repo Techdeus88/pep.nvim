@@ -137,7 +137,8 @@ H.after_startup(function()
 
   -- The keys: below the bar where that is too narrow (as you scroll: ui_keys.lua).
   H.eq(
-    lines()[1]:find('^ <space> select  <enter> details  L load  u/U update  c/C check  i/I get  d delete') ~= nil,
+    lines()[1]:find('^ <space> select  <enter> details  L load  u/U update  c/C check  i/I get  d delete  gf spec')
+      ~= nil,
     true,
     'keys'
   )
@@ -148,7 +149,7 @@ H.after_startup(function()
   end, 'it to slide up')
   vim.wait(50)
   vim.api.nvim_win_resize(0, -1, 40, {})
-  vim.o.columns = 220
+  vim.o.columns = 230
   vim.api.nvim_exec_autocmds('VimResized', {})
   H.eq(vim.wo.winbar:find('<enter>') ~= nil and lines()[1]:find('<space>') == nil, true, 'or on the bar, with room')
 

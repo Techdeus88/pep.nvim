@@ -85,7 +85,7 @@ H.after_startup(function()
     true,
     'and how long one that loaded took'
   )
-  H.eq(row('cargo'):find('⊗ cargo .*cond is false') ~= nil, true, 'cond = false')
+  H.eq(row('cargo'):find('⊗ cargo .*cond = false%s*$') ~= nil, true, 'cond = false')
   H.eq(vim.trim(row('modly')):find('^◌ modly %S+$') ~= nil, true, 'one only plugins that are off need: no word on it')
   H.eq(row('argy'):find('⊘ argy .*enabled = false') ~= nil, true, 'enabled = false')
   H.wait(function()

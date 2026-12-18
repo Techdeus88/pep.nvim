@@ -14,6 +14,8 @@
 --   In Plugins:
 --   h  l             show other plugins: all, those loaded, waiting, off, or that load now,
 --                    later or by a trigger. What you selected and no longer see is not selected any more
+--   gf               go to the spec of the plugin under the cursor, in the window you came
+--                    from; the drawer closes
 --   On the plugins you selected, or else the one under the cursor:
 --   <Space>          select it, or deselect it; in visual mode, all of those
 --   a                select all, or none               <Esc>  select none
@@ -237,6 +239,7 @@ function M.open(me, enter, spans, percent)
       { 'c/C', 'check' },
       { 'i/I', 'get' },
       { 'd', 'delete' },
+      { 'gf', 'spec' },
       { 'a', next(selected) and 'none' or 'all' },
       { '#', 'number' },
       { 'tab', 'views' },
@@ -910,6 +913,21 @@ function M.open(me, enter, spans, percent)
   map_rows('<Esc>', 'select none', function()
     selected = {}
     draw()
+  end)
+
+  map_rows('gf', 'go to its spec', function()
+    local row = at[api.nvim_win_get_cursor(win)[1]]
+    local p = row and row.plugin
+    if not p then
+      return
+    end
+    local file = p.origin and vim.fs.abspath(p.origin.file)
+    if not file or not vim.uv.fs_stat(file) then
+      local msg = ('`%s`: there is no file with its spec'):format(p.name)
+      return events.report(msg, vim.log.levels.WARN, p.name)
+    end
+    self.close()
+    require('pep.addons.ui.goto').open(p, file)
   end)
 
   for lhs, sub in pairs({ c = 'check', i = 'get', L = 'load', u = 'update', d = 'del' }) do

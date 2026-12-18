@@ -268,7 +268,7 @@ local function loads(p, needed_by, plain)
     return { { line, 'PepFailed' } }
   elseif p.state == 'disabled' then
     if p.reason == 'cond' then
-      return { { 'cond is false', 'PepCond' }, { ' · installed, L loads it', 'PepDim' } }
+      return { { 'cond = false', 'PepCond' } }
     elseif p.reason == 'unneeded' then
       -- Only plugins that are off need it: its icon says so.
       return {}
