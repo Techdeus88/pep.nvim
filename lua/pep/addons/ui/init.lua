@@ -12,19 +12,37 @@
 -- part of startup and of each load ran, for the Profile view, and which installs are under
 -- way, for the Plugins view. Its keys are in drawer.lua; its colors, which
 -- you can set, in colors.lua.
+--
+-- Its options, in setup(): `addons = { ui = { size = 75 } }`
+--   size   how much of the screen it takes as it opens, in percent: 50, 75 or 100;
+--          default 50. `=` and `+` still make it taller and shorter from there
 
 local async = require('pep.async')
 local events = require('pep.events')
 local batches = require('pep.addons.ui.batch')
+
+---@class pep.UiOpts
+---@field size? 50|75|100 how much of the screen the drawer takes as it opens, in percent; default 50
 
 ---@class pep.Api
 ---@field open? fun() open pep's drawer, or go to it
 ---@field close? fun()
 ---@field toggle? fun()
 
+local start_sizes = { [50] = true, [75] = true, [100] = true }
+
 ---@async
 ---@param me pep.Me
-return function(me)
+---@param options pep.UiOpts
+return function(me, options)
+  local size = options.size or 50
+  if not start_sizes[size] then
+    events.report(
+      ('setup(): ui `size` is 50, 75 or 100, not %s: it opens at 50'):format(vim.inspect(options.size)),
+      vim.log.levels.WARN
+    )
+    size = 50
+  end
   local drawer ---@type pep.Drawer?
   batches.start(me, function()
     return drawer ~= nil and drawer.visible()
@@ -60,7 +78,7 @@ return function(me)
     if drawer and not drawer.closed then
       drawer.focus()
     else
-      drawer = require('pep.addons.ui.drawer').open(me, true, spans)
+      drawer = require('pep.addons.ui.drawer').open(me, true, spans, size)
       local pep = require('pep')
       if pep.check then
         pep.check(nil, { due = true })
@@ -119,7 +137,7 @@ return function(me)
       opened = true
       local shown = drawer and not drawer.closed
       if not shown and #vim.api.nvim_list_uis() > 0 and vim.fn.getcmdwintype() == '' then
-        drawer = require('pep.addons.ui.drawer').open(me, false, spans)
+        drawer = require('pep.addons.ui.drawer').open(me, false, spans, size)
       end
     end
   end

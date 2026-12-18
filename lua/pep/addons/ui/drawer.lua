@@ -1,5 +1,6 @@
--- The drawer: a split over the whole width that slides up to half the screen, a bar on top
--- with the views and how long startup took, and one view at a time below it.
+-- The drawer: a split over the whole width that slides up to half the screen, or as much as
+-- the ui's `size` option says, a bar on top with the views and how long startup took, and
+-- one view at a time below it.
 --
 --   <Tab>, <S-Tab>   the next view, the one before     q   close
 --   =  +             taller, and back: half the screen, three quarters, all of it. One key,
@@ -34,7 +35,8 @@ local api = vim.api
 
 local M = {}
 
--- How much of the screen it takes, the first as it opens, and how long it slides, in ms.
+-- How much of the screen it takes, in steps, and how long it slides, in ms. It opens at the
+-- step the ui's `size` option names, in percent.
 local sizes, slide_up, slide_down = { 0.5, 0.75, 1 }, 180, 140
 
 -- The events that change what a view shows.
@@ -116,8 +118,9 @@ end
 ---@param me pep.Me
 ---@param enter boolean go to it
 ---@param spans pep.ui.Span[] what ran, for the Profile view; it grows
+---@param percent? 50|75|100 how much of the screen it opens at, in percent; default 50
 ---@return pep.Drawer
-function M.open(me, enter, spans)
+function M.open(me, enter, spans, percent)
   require('pep.addons.ui.colors').set()
   local views = {
     require('pep.addons.ui.plugins'),
@@ -135,6 +138,11 @@ function M.open(me, enter, spans)
   local places = {} ---@type table<integer, pep.Row> view -> the row its cursor goes to
   local closing = false
   local size = 1 -- which of `sizes` it has
+  for i, part in ipairs(sizes) do
+    if part * 100 == percent then
+      size = i
+    end
+  end
   local unread = { warnings = 0, errors = 0 }
 
   local main = api.nvim_get_current_win()
