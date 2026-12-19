@@ -82,7 +82,7 @@ function M.open(p, file)
   local real = vim.uv.fs_realpath(file)
   local win = vim.iter(api.nvim_tabpage_list_wins(0)):find(function(w)
     local name = api.nvim_buf_get_name(api.nvim_win_get_buf(w))
-    return name ~= '' and vim.uv.fs_realpath(name) == real
+    return real ~= nil and name ~= '' and vim.uv.fs_realpath(name) == real
   end)
   if win then
     api.nvim_set_current_win(win)

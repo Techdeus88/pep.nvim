@@ -120,9 +120,9 @@ end
 ---@param me pep.Me
 ---@param enter boolean go to it
 ---@param spans pep.ui.Span[] what ran, for the Profile view; it grows
----@param percent? 50|75|100 how much of the screen it opens at, in percent; default 50
+---@param options pep.UiOpts how it opens, checked
 ---@return pep.Drawer
-function M.open(me, enter, spans, percent)
+function M.open(me, enter, spans, options)
   require('pep.addons.ui.colors').set()
   local views = {
     require('pep.addons.ui.plugins'),
@@ -131,7 +131,7 @@ function M.open(me, enter, spans, percent)
     require('pep.addons.ui.logs'),
   }
   local tab = 1
-  local numbers = false -- whether rows have their number
+  local numbers = options.numbers == true -- whether rows have their number
   local filter = 1 -- which of the Plugins view's filters is on
   local selected = {} ---@type table<string, true> by name
   local at = {} ---@type table<integer, pep.Row> line -> the row on it
@@ -141,7 +141,7 @@ function M.open(me, enter, spans, percent)
   local closing = false
   local size = 1 -- which of `sizes` it has
   for i, part in ipairs(sizes) do
-    if part * 100 == percent then
+    if part * 100 == options.size then
       size = i
     end
   end

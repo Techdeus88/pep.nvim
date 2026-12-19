@@ -571,8 +571,11 @@ local function arm_new(plugins)
         events.report(('`%s` %s'):format(p.name, err), levels.ERROR, p.name)
       end
       async.main()
-      state.set(p, 'pending')
-      handler.arm(p)
+      -- Its init may have awaited, and an add() meanwhile turned it off (drop_unneeded).
+      if p.state == 'registered' then
+        state.set(p, 'pending')
+        handler.arm(p)
+      end
     end
   end
 end

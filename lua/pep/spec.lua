@@ -450,7 +450,12 @@ local function fill(p, spec, origin, dep_only, notes)
   p.src, p.version = spec.src, spec.version
   local dir = p.data.dir
   if not dir and p.data.dev then
-    dir = vim.fs.joinpath(M.dev_dir, p.name)
+    if M.dev_dir then
+      dir = vim.fs.joinpath(M.dev_dir, p.name)
+    else
+      -- vim.fs.joinpath(nil, name) is `name`: a folder of whatever the cwd is.
+      notes[#notes + 1] = 'sets `dev = true`, but setup() has no `dev` folder: it installs from its src'
+    end
   end
   p.dir = dir and vim.fs.normalize(vim.fs.abspath(dir)) or nil
   p.dep_only = dep_only or nil

@@ -13,9 +13,11 @@
 -- way, for the Plugins view. Its keys are in drawer.lua; its colors, which
 -- you can set, in colors.lua.
 --
--- Its options, in setup(): `addons = { ui = { size = 75 } }`
---   size   how much of the screen it takes as it opens, in percent: 50, 75 or 100;
---          default 50. `=` and `+` still make it taller and shorter from there
+-- Its options, in setup(): `addons = { ui = { size = 75, numbers = true } }`
+--   size      how much of the screen it takes as it opens, in percent: 50, 75 or 100;
+--             default 50. `=` and `+` still make it taller and shorter from there
+--   numbers   whether its rows are numbered as it opens; default false. `#` still turns
+--             that on and off
 
 local async = require('pep.async')
 local events = require('pep.events')
@@ -23,6 +25,7 @@ local batches = require('pep.addons.ui.batch')
 
 ---@class pep.UiOpts
 ---@field size? 50|75|100 how much of the screen the drawer takes as it opens, in percent; default 50
+---@field numbers? boolean whether its rows are numbered as it opens; default false
 
 ---@class pep.Api
 ---@field open? fun() open pep's drawer, or go to it
@@ -43,6 +46,16 @@ return function(me, options)
     )
     size = 50
   end
+  local numbers = options.numbers
+  if numbers ~= nil and type(numbers) ~= 'boolean' then
+    events.report(
+      ('setup(): ui `numbers` is true or false, not %s: it opens without'):format(vim.inspect(numbers)),
+      vim.log.levels.WARN
+    )
+    numbers = false
+  end
+  ---@type pep.UiOpts
+  local start = { size = size, numbers = numbers }
   local drawer ---@type pep.Drawer?
   batches.start(me, function()
     return drawer ~= nil and drawer.visible()
@@ -78,7 +91,7 @@ return function(me, options)
     if drawer and not drawer.closed then
       drawer.focus()
     else
-      drawer = require('pep.addons.ui.drawer').open(me, true, spans, size)
+      drawer = require('pep.addons.ui.drawer').open(me, true, spans, start)
       local pep = require('pep')
       if pep.check then
         pep.check(nil, { due = true })
@@ -137,7 +150,7 @@ return function(me, options)
       opened = true
       local shown = drawer and not drawer.closed
       if not shown and #vim.api.nvim_list_uis() > 0 and vim.fn.getcmdwintype() == '' then
-        drawer = require('pep.addons.ui.drawer').open(me, false, spans, size)
+        drawer = require('pep.addons.ui.drawer').open(me, false, spans, start)
       end
     end
   end

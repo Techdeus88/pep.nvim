@@ -93,14 +93,14 @@ local steps = {
 ---@param name string
 ---@param d table
 ---@param time integer
----@param ms number
+---@param elapsed number
 ---@return pep.Message?
-local function message(name, d, time, ms)
+local function message(name, d, time, elapsed)
   if name == 'Report' then
     local shown = d.handled or d.shown
     return {
       time = time,
-      ms = ms,
+      ms = elapsed,
       kind = 'report',
       level = d.level,
       msg = d.msg,
@@ -110,12 +110,12 @@ local function message(name, d, time, ms)
     }
   elseif name == 'Said' then
     local plugin = d.name and state.plugins[d.name] and d.name or nil
-    return vim.tbl_extend('force', { time = time, ms = ms, plugin = plugin }, d)
+    return vim.tbl_extend('force', { time = time, ms = elapsed, plugin = plugin }, d)
   elseif name == 'Progress' then
     local count = d.total and (' (%d/%d)'):format(d.done or 0, d.total) or ''
     return {
       time = time,
-      ms = ms,
+      ms = elapsed,
       kind = 'progress',
       level = levels.INFO,
       msg = d.title .. count,
@@ -132,7 +132,7 @@ local function message(name, d, time, ms)
   if not msg then
     return nil
   end
-  return { time = time, ms = ms, kind = 'step', level = levels.DEBUG, msg = msg, source = name, plugin = plugin }
+  return { time = time, ms = elapsed, kind = 'step', level = levels.DEBUG, msg = msg, source = name, plugin = plugin }
 end
 
 --- `text` on one line that fits the screen's width without a prompt.
