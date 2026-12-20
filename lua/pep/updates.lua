@@ -371,7 +371,25 @@ function M.run(names)
   return run(names)
 end
 
---- Check these plugins, or all, for updates.
+--- The names there is a plugin for, each once; it says which there is none for.
+---@param names string[]
+---@return string[]
+local function known(names)
+  local there, unknown, seen = {}, {}, {}
+  for _, name in ipairs(names) do
+    if not seen[name] then
+      seen[name] = true
+      table.insert(state.plugins[name] and there or unknown, name)
+    end
+  end
+  if #unknown > 0 then
+    events.report(('check(): no plugin %s'):format(table.concat(unknown, ', ')), vim.log.levels.WARN)
+  end
+  return there
+end
+
+--- Check these plugins, or all, for updates. With none of those named there, nothing is
+--- checked, and the result is empty.
 ---@param names? string[]
 ---@param opts? pep.CheckOpts
 ---@return vim.async.Task<pep.CheckResult>
@@ -383,6 +401,12 @@ function M.check(names, opts)
       due_task = spawn('check', check_due)
     end
     return due_task
+  end
+  names = names and known(names)
+  if names and #names == 0 then
+    return async.spawn('pep check', function()
+      return nothing_yet({})
+    end)
   end
   return spawn('check', opts.offline and check_offline or run, names)
 end
