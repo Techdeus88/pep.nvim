@@ -587,7 +587,7 @@ function M.rows(ctx)
   local width = ctx.width
   local pep = require('pep')
   local all, at = M.sorted(pep.plugins())
-  local updates = pep.updates and pep.updates() or {}
+  local updates = pep.updates()
   local filter = M.filters[ctx.filter]
   local list = vim.tbl_filter(function(p)
     return filter.has(p, at[p.name])

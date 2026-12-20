@@ -3,7 +3,7 @@
 --   :Pep                       open it, or close it
 --   pep.open(), pep.close(), pep.toggle()
 --
--- Opened by you, it also asks for a check for updates, if something offers one: whether that
+-- Opened by you, it also asks for a check for updates: whether that
 -- fetches is up to how old the last one is.
 --
 -- It opens by itself when pep installs plugins that are missing, so you can watch; you
@@ -92,10 +92,7 @@ return function(me, options)
       drawer.focus()
     else
       drawer = require('pep.addons.ui.drawer').open(me, true, spans, start)
-      local pep = require('pep')
-      if pep.check then
-        pep.check(nil, { due = true })
-      end
+      require('pep').check(nil, { due = true })
     end
   end
   local function close()

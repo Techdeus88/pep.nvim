@@ -1,5 +1,5 @@
 -- Add-ons: parts of pep you can leave out, or put your own in place of. pep installs,
--- builds and loads plugins without any of them.
+-- builds, loads, checks and updates plugins without any of them.
 --
 -- An add-on is one async function, `fn(me, opts)`, and while it is on, that is one
 -- running task. Everything it sets up, it sets up through `me`; when the task ends,
@@ -18,6 +18,11 @@ local M = {}
 
 -- Where `true`, or options with no `use`, find an add-on: one of pep's own.
 local home = 'pep.addons.'
+
+-- What was an add-on once and is part of pep now: options that still name it say so,
+-- rather than fail, or seem to turn it off.
+---@type table<string, string>
+local in_core = { updates = 'update checks are' }
 
 ---@alias pep.AddonFn async fun(me: pep.Me, opts: table)
 ---@alias pep.AddonValue boolean|string|pep.AddonFn|table a module, a function, or options, with yours as `use`
@@ -222,6 +227,11 @@ end
 ---@param value pep.AddonValue
 ---@return boolean on
 function M.set(name, value)
+  if in_core[name] then
+    local msg = '`%s` is no add-on any more: %s part of pep, and always on. Take it out of `addons`'
+    events.report(msg:format(name, in_core[name]), vim.log.levels.WARN)
+    return false
+  end
   M.stop(name)
   if value == false then
     return false

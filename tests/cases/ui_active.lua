@@ -8,7 +8,7 @@ local pep, state, events = require('pep'), require('pep.state'), require('pep.ev
 local src, dir = H.own('gamma')
 pep.setup({
   confirm = false,
-  addons = { ui = true, updates = true },
+  addons = { ui = true },
   specs = {
     {
       { H.src('alpha.nvim'), load = 'now' },

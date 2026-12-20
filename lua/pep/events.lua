@@ -55,7 +55,8 @@ M.names = {
   Installed = true, -- { names, failed, ms }            and ended; failed lists names not on disk
   Checking = true, -- { names }                         an update check starts
   Checked = true, -- { names, failed, ms, updates, offline? }   and ended; failed lists fetches that failed.
-  --                                                    offline: nothing was fetched, and no Checking came first
+  --                                                    offline: nothing was fetched, and no Checking came first;
+  --                                                    names is empty when it was closed, or failed
   Updating = true, -- { names }                         vim.pack.update applies updates, without review
   Updated = true, -- { names, updated, failed, total, ms, restart }   and ended
   Deleting = true, -- { names }                         vim.pack.del starts

@@ -21,6 +21,7 @@ local modules = require('pep.modules')
 local spec = require('pep.spec')
 local state = require('pep.state')
 local theme = require('pep.theme')
+local updates = require('pep.updates')
 local log = require('pep.log')
 
 local levels, hrtime = vim.log.levels, vim.uv.hrtime
@@ -41,7 +42,8 @@ local M = {}
 ---@field module? boolean require() of a plugin's module loads the plugin; default true
 ---@field disable_runtime? string|string[] the runtime plugins to disable, or one of them
 ---@field addons? boolean|table<string, pep.AddonValue> by name: false leaves one out, a table gives it options, a
----module name or a function puts yours in its place; `false` for all: pep alone. Default: pep's own, all on
+---module name or a function puts yours in its place; `false` for all: pep alone, which installs, builds, loads,
+---checks and updates as ever. Default: pep's own, all on
 ---@field debug? boolean log every step pep takes to the session's log file (:Pep log); default false
 ---@field start_time? integer `vim.uv.hrtime()` your init.lua took on its first line, for `stats()`;
 ---default: when the OS started Neovim
@@ -70,7 +72,6 @@ M.default_opts = {
     messages = true,
     stats = true,
     ui = true,
-    updates = true,
   },
   specs = {
     import = { 'plugins' },
@@ -894,6 +895,7 @@ function M.setup(opts)
   end
   local wrong = validate(M.opts)
   -- Before anything else happens, so they see all of it.
+  updates.start()
   local addons = M.opts.addons == true and M.default_opts.addons or M.opts.addons
   addon.start(type(addons) == 'table' and addons or {})
   disable_runtime(M.opts.disable_runtime)
@@ -1031,6 +1033,22 @@ function M.get(names, opts)
   )
 end
 
+--- Fetch these plugins, or all, and say which have updates, moving none: what `:Pep check`
+--- does. Await the task it returns for what it found; pep.updates() keeps that.
+---@param names? string|string[] default: every plugin
+---@param opts? pep.CheckOpts
+---@return vim.async.Task<pep.CheckResult>
+function M.check(names, opts)
+  if not M.opts then
+    events.report('check(): call setup() first', levels.ERROR)
+    return async.spawn('pep check', function() end)
+  end
+  if type(names) == 'string' then
+    names = { names }
+  end
+  return updates.check(names, opts)
+end
+
 --- Turn a plugin that `cond` turned off back on, for this session: it starts as it would
 --- have at startup, with the dependencies only it needs. One with `enabled = false` stays
 --- off. Takes its turn with setup() and add(), and returns a task, as install() does.
@@ -1130,5 +1148,6 @@ M.later = handler.later
 M.now_if_args = handler.now_if_args
 M.later_if_args = handler.later_if_args
 M.on = events.on
+M.updates = updates.updates
 
 return M
