@@ -4,10 +4,10 @@ local H = dofile(vim.env.PEP_ROOT .. '/tests/helpers.lua')
 local pep = require('pep')
 local addon, async, events = require('pep.addon'), require('pep.async'), require('pep.events')
 
-package.preload['my.updates'] = function()
+package.preload['my.messages'] = function()
   ---@async
   return function(me)
-    me.offer('updates', function()
+    me.offer('messages', function()
       return 'mine'
     end)
   end
@@ -15,12 +15,12 @@ end
 
 local saw, inside = {}, false
 local closed = false
-pep.default_opts.addons = { stats = true, updates = true }
+pep.default_opts.addons = { stats = true, messages = true }
 pep.setup({
   confirm = false,
   addons = {
     stats = false,
-    updates = 'my.updates',
+    messages = 'my.messages',
     clock = {
       use = function(me, opts)
         me.offer('clock', function()
@@ -54,7 +54,7 @@ pep.setup({
 
 H.after_startup(function()
   -- From setup().
-  H.eq({ pep.stats, pep.updates() }, { nil, 'mine' }, 'one off, one replaced')
+  H.eq({ pep.stats, pep.messages() }, { nil, 'mine' }, 'one off, one replaced')
   H.eq(pep.clock(), { blink = true }, 'options, without `use`')
   H.eq(H.noted('^add%-on `broken` failed, and is off: .*no luck'), true, 'one that fails at its start')
   H.eq(H.noted('^add%-on `gone` does not load: there is no module `no%.such%.module`$'), true, 'one that is not there')

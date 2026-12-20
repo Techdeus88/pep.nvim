@@ -41,9 +41,10 @@ H.after_startup(function()
   H.wait(function()
     return vim.g.built == 1
   end, 'the build')
-  for _, name in ipairs({ 'stats', 'components', 'progress', 'check', 'updates', 'messages' }) do
+  for _, name in ipairs({ 'stats', 'components', 'progress', 'messages' }) do
     H.eq(pep[name], nil, 'no pep.' .. name)
   end
+  H.eq({ type(pep.check), type(pep.updates) }, { 'function', 'function' }, 'check and updates are in core')
   H.eq(pep.base_stats().count, 2, 'base_stats() is always there')
   H.eq(#pep.plugins(), 2, 'and so is plugins()')
 
@@ -56,9 +57,7 @@ H.after_startup(function()
     return vim.g.built == 2
   end, 'its build')
 
-  vim.cmd('Pep check')
-  H.eq(H.noted('^no subcommand `check`; there are '), true, ':Pep check comes from an add-on')
-  H.eq(vim.list_contains(vim.fn.getcompletion('Pep ', 'cmdline'), 'check'), false, 'and does not complete')
+  H.eq(vim.list_contains(vim.fn.getcompletion('Pep ', 'cmdline'), 'check'), true, ':Pep check is in core')
   vim.cmd('Pep! sync')
   H.wait(function()
     return H.noted('^nothing to clean')

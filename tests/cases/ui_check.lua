@@ -23,7 +23,7 @@ end)
 
 pep.setup({
   confirm = false,
-  addons = { ui = true, updates = true },
+  addons = { ui = true },
   specs = { { { src, name = 'gamma', cmd = 'GammaGo' }, { beta_src, name = 'beta.nvim', cmd = 'BetaGo' } } },
 })
 

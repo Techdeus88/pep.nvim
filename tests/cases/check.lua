@@ -1,4 +1,4 @@
--- The updates add-on: :Pep check fetches every plugin and says which have updates, with how many commits,
+-- Core update checks: :Pep check fetches every plugin and says which have updates, with how many commits,
 -- moving none. A fetch that fails says why. An update settles what the check found.
 local H = dofile(vim.env.PEP_ROOT .. '/tests/helpers.lua')
 local pep = require('pep')
@@ -15,7 +15,7 @@ events.on('Checked', function(d)
 end)
 pep.setup({
   confirm = false,
-  addons = { updates = true },
+  addons = false,
   specs = {
     {
       { src, name = 'gamma', cmd = 'GammaGo' },

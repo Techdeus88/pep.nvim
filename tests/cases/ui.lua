@@ -8,7 +8,7 @@ local addon, events = require('pep.addon'), require('pep.events')
 local src, dir = H.own('gamma')
 pep.setup({
   confirm = false,
-  addons = { ui = true, updates = true, messages = true },
+  addons = { ui = true, messages = true },
   specs = {
     {
       { H.src('entery'), ft = 'lua' },

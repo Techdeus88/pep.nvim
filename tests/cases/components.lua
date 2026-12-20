@@ -15,7 +15,7 @@ end
 local src, dir = H.own('beta.nvim')
 pep.setup({
   confirm = false,
-  addons = { components = true, updates = true },
+  addons = { components = true },
   specs = {
     {
       { H.src('gamma'), cmd = 'GammaGo', build = build() },
@@ -172,8 +172,6 @@ H.after_startup(function()
   H.eq(pep.progress(), nil, 'done checking')
   H.eq(drawn('updates').str, 'new 1|', 'one has an update')
   H.eq(drawn('updates', "{'icon': '+'}").str, '+ 1|', 'what you pass wins')
-  pep.addon('updates', false)
-  H.eq(drawn('updates').str, '|', 'nothing without the updates add-on')
   pep.addon('components')
 
   -- An update that finds nothing new never gets a plugin, and still ends.

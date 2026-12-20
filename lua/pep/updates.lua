@@ -1,4 +1,4 @@
--- The updates add-on: `:Pep check` fetches each plugin and says which have updates, moving
+-- Update checks: `:Pep check` fetches each plugin and says which have updates, moving
 -- none; so does :Pep sync once it is done.
 --   pep.check(names?, opts?)  the same, as a task
 --   pep.updates()             what the last check found
@@ -23,6 +23,8 @@ local progress = require('pep.progress')
 local state = require('pep.state')
 local log = require('pep.log')
 
+local M = {}
+
 ---@class pep.Update
 ---@field from string the checked-out commit
 ---@field to string where an update would move it
@@ -37,6 +39,27 @@ local title = 'Checking for updates'
 local every = 3600
 
 local state_file = vim.fs.joinpath(vim.fn.stdpath('state') --[[@as string]], 'pep', 'state.json')
+
+---@type table<string, pep.Update>
+local found = {}
+local installing = false
+local cloned ---@type integer? when a batch installed all there is: a first start
+local due_task ---@type vim.async.Task?
+local started = false
+
+---@param name string
+---@param fn async fun(...): ...
+---@param ... any
+---@return vim.async.Task
+local function spawn(name, fn, ...)
+  local task = async.spawn('pep check: ' .. name, fn, ...)
+  task:on_complete(function(err)
+    if err ~= nil and err ~= 'closed' then
+      events.report(('check failed in %s: %s'):format(name, tostring(err)), vim.log.levels.ERROR)
+    end
+  end)
+  return task
+end
 
 --- What the state file holds; an empty table when there is none, or it is not JSON.
 ---@async
@@ -187,12 +210,11 @@ end
 
 --- Run `one` for each plugin, a few at a time, and keep what it finds.
 ---@async
----@param found table<string, pep.Update>
 ---@param plugins pep.Plugin[]
 ---@param one async fun(p: pep.Plugin): pep.Update?, string?
 ---@param after? fun(p: pep.Plugin, done: integer)
 ---@return pep.CheckResult
-local function each(found, plugins, one, after)
+local function each(plugins, one, after)
   local start = vim.uv.hrtime()
   local d = nothing_yet(plugins)
   local slots = async.semaphore(parallel)
@@ -241,14 +263,12 @@ end
 --- Compare every plugin, or `names`, with what was last fetched. It says nothing: only
 --- Checked tells that it is done.
 ---@async
----@param found table<string, pep.Update>
 ---@param names? string[]
 ---@return pep.CheckResult
-local function check_offline(found, names)
+local function check_offline(names)
   local plugins = checkable(names)
   log.debug('check', 'compare %s offline, %d at a time', plugins, parallel)
   local d = each(
-    found,
     plugins,
     ---@async
     function(p)
@@ -270,11 +290,10 @@ end
 --- reported in one line; each failed fetch is reported with git's reason. One of every
 --- plugin is a full check: the next is due an hour after it.
 ---@async
----@param found table<string, pep.Update> what checks have found so far, kept up to date
 ---@param names? string[]
 ---@param unasked? boolean when nothing could be fetched, say so once, not for each plugin
 ---@return pep.CheckResult
-local function check(found, names, unasked)
+local function run(names, unasked)
   local plugins = checkable(names)
   local full = names == nil and #plugins > 0
   -- Before it starts, so another Neovim does not start one too.
@@ -282,7 +301,7 @@ local function check(found, names, unasked)
   local before = full and keep_time(now) or 0
   log.debug('check', 'check %s, %d at a time', plugins, parallel)
   events.emit('Checking', { names = nothing_yet(plugins).names })
-  local d = each(found, plugins, check_one, function(p, done)
+  local d = each(plugins, check_one, function(p, done)
     if events.has('Progress') then
       events.emit('Progress', { title = title, name = p.name, done = done, total = #plugins, status = 'running' })
     end
@@ -309,30 +328,61 @@ local function check(found, names, unasked)
   return d
 end
 
+---@async
+---@return pep.CheckResult
+local function check_due()
+  if installing or (cloned and not old(cloned)) or #checkable() == 0 then
+    return nothing_yet({})
+  elseif old(last_check(read_state())) then
+    return run(nil, true)
+  end
+  return check_offline()
+end
+
 ---@class pep.CheckOpts
 ---@field offline? boolean compare with what was last fetched, without the network
 ---@field due? boolean fetch only when the last full check is an hour old, else as `offline`
 
----@class pep.Api
----@field check? fun(names?: string[], opts?: pep.CheckOpts): vim.async.Task<pep.CheckResult> check these plugins, or
----all, for updates
----@field updates? fun(): table<string, pep.Update> what checks found, by plugin name: those with updates. One the
----last check did not reach keeps what an earlier one said
+--- What checks found, by plugin name: those with updates.
+---@return table<string, pep.Update>
+function M.updates()
+  return found
+end
 
+--- Run a check inline inside an existing async task.
 ---@async
----@param me pep.Me
-return function(me)
-  ---@type table<string, pep.Update>
-  local found = {}
-  local installing = false
-  local cloned ---@type integer? when a batch installed all there is: a first start
-  local due_task ---@type vim.async.Task?
+---@param names? string[]
+---@return pep.CheckResult
+function M.run(names)
+  return run(names)
+end
 
-  -- Run inside the emit: what opens right after it must know.
-  me.defer(events.on('Installing', function()
+--- Check these plugins, or all, for updates.
+---@param names? string[]
+---@param opts? pep.CheckOpts
+---@return vim.async.Task<pep.CheckResult>
+function M.check(names, opts)
+  opts = opts or {}
+  if opts.due then
+    -- Opened again while it runs: that one will do.
+    if not due_task or due_task:completed() then
+      due_task = spawn('check', check_due)
+    end
+    return due_task
+  end
+  return spawn('check', opts.offline and check_offline or run, names)
+end
+
+--- Listen to install, pack and sync events.
+function M.start()
+  if started then
+    return
+  end
+  started = true
+  events.on('Installing', function()
     installing = true
-  end))
-  me.defer(events.on('Installed', function(d)
+  end)
+  events.on('Installed', function(d)
     installing = false
     local all = checkable()
     for _, p in ipairs(all) do
@@ -343,61 +393,17 @@ return function(me)
     if #all > 0 then
       cloned = os.time()
       log.debug('check', 'all %d plugins were just cloned: that counts as a full check', #all)
-      me.task('keep the time', keep_time, cloned)
+      spawn('keep the time', keep_time, cloned)
     end
-  end))
-
-  ---@async
-  ---@return pep.CheckResult
-  local function check_due()
-    if installing or (cloned and not old(cloned)) or #checkable() == 0 then
-      return nothing_yet({})
-    elseif old(last_check(read_state())) then
-      return check(found, nil, true)
-    end
-    return check_offline(found)
-  end
-
-  me.offer('updates', function()
-    return found
   end)
-  me.offer('check', function(names, opts)
-    opts = opts or {}
-    if opts.due then
-      -- Opened again while it runs: that one will do.
-      if not due_task or due_task:completed() then
-        due_task = me.task('check', check_due)
-      end
-      return due_task
-    end
-    return me.task('check', opts.offline and check_offline or check, found, names)
-  end)
-  me.command('check', {
-    ---@async
-    run = function(args)
-      local names
-      if #args > 0 then
-        local known = require('pep.command').plugins(args)
-        if #known == 0 then
-          return
-        end
-        names = vim.tbl_map(function(p)
-          return p.name
-        end, known)
-      end
-      check(found, names)
-    end,
-    complete = function()
-      return require('pep.command').plugin_names()
-    end,
-  })
-
-  for name, d in me.events('Pack', 'Synced') do
-    if name == 'Synced' then
-      me.task('check', check, found)
-    elseif d.kind == 'update' or d.kind == 'delete' then
-      -- That settles what a check found about it.
+  events.on('Pack', function(d)
+    if d.kind == 'update' or d.kind == 'delete' then
       found[d.name] = nil
     end
-  end
+  end)
+  events.on('Synced', function()
+    spawn('check', run)
+  end)
 end
+
+return M

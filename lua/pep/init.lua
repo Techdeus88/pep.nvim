@@ -21,6 +21,7 @@ local modules = require('pep.modules')
 local spec = require('pep.spec')
 local state = require('pep.state')
 local theme = require('pep.theme')
+local updates = require('pep.updates')
 local log = require('pep.log')
 
 local levels, hrtime = vim.log.levels, vim.uv.hrtime
@@ -70,7 +71,6 @@ M.default_opts = {
     messages = true,
     stats = true,
     ui = true,
-    updates = true,
   },
   specs = {
     import = { 'plugins' },
@@ -894,6 +894,7 @@ function M.setup(opts)
   end
   local wrong = validate(M.opts)
   -- Before anything else happens, so they see all of it.
+  updates.start()
   local addons = M.opts.addons == true and M.default_opts.addons or M.opts.addons
   addon.start(type(addons) == 'table' and addons or {})
   disable_runtime(M.opts.disable_runtime)
@@ -1130,5 +1131,7 @@ M.later = handler.later
 M.now_if_args = handler.now_if_args
 M.later_if_args = handler.later_if_args
 M.on = events.on
+M.check = updates.check
+M.updates = updates.updates
 
 return M

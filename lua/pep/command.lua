@@ -2,6 +2,7 @@
 -- build never holds the editor; what it has to say comes back as a report.
 --
 --   :Pep                  how many plugins are in each state
+--   :Pep check [name..]   fetch each plugin and say which have updates, moving none
 --   :Pep update [name..]  update, with vim.pack's review tab; ! applies without it
 --   :Pep update pep       update pep itself
 --   :Pep get [name..]     all vim.pack.get() tells: branches, tags, where an update goes
@@ -119,6 +120,26 @@ function subs.status()
       if #broken > 0 then
         events.report(('spec files that are broken: %s'):format(table.concat(broken, ', ')), levels.WARN)
       end
+    end
+  )
+end
+
+function subs.check(args)
+  run(
+    'check',
+    ---@async
+    function()
+      local names
+      if #args > 0 then
+        local known = plugins(args)
+        if #known == 0 then
+          return
+        end
+        names = vim.tbl_map(function(p)
+          return p.name
+        end, known)
+      end
+      require('pep.updates').run(names)
     end
   )
 end
@@ -413,7 +434,7 @@ function M.complete(lead, line)
   local words = vim.split(line, '%s+', { trimempty = true })
   local n = #words - (lead == '' and 0 or 1)
   local res
-  local named = { update = true, build = true, load = true, restore = true }
+  local named = { check = true, update = true, build = true, load = true, restore = true }
   local theirs = addon.commands[words[2] or '']
   if n <= 1 then
     res = names()
