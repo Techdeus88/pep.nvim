@@ -1,5 +1,5 @@
--- Update checks: `:Pep check` fetches each plugin and says which have updates, moving
--- none; so does :Pep sync once it is done.
+-- Update checks, part of the core as installs and loads are: `:Pep check` fetches each
+-- plugin and says which have updates, moving none; so does :Pep sync once it is done.
 --   pep.check(names?, opts?)  the same, as a task
 --   pep.updates()             what the last check found
 --
@@ -13,7 +13,8 @@
 --
 -- Fetches run side by side, each holding its repo's lock, so an update of that repo waits
 -- for it, and each shows how far it is on its plugin's row. A fetch the network failed is
--- tried again (git.fetch); closing the check's task stops every fetch still running.
+-- tried again (git.fetch); closing the check's task stops every fetch still running, and a
+-- check that ended that way does not count as a full one.
 
 local async = require('pep.async')
 local events = require('pep.events')
@@ -47,18 +48,13 @@ local cloned ---@type integer? when a batch installed all there is: a first star
 local due_task ---@type vim.async.Task?
 local started = false
 
+--- A task of its own, for a check nobody may await: an error in it is reported.
 ---@param name string
 ---@param fn async fun(...): ...
 ---@param ... any
 ---@return vim.async.Task
 local function spawn(name, fn, ...)
-  local task = async.spawn('pep check: ' .. name, fn, ...)
-  task:on_complete(function(err)
-    if err ~= nil and err ~= 'closed' then
-      events.report(('check failed in %s: %s'):format(name, tostring(err)), vim.log.levels.ERROR)
-    end
-  end)
-  return task
+  return async.loud(async.spawn('pep ' .. name, fn, ...), name)
 end
 
 --- What the state file holds; an empty table when there is none, or it is not JSON.
@@ -146,12 +142,15 @@ local function check_one(p)
   -- What a get told is from before this fetch.
   p.got = nil
   local read, said = progress.reader(p, 'fetch')
-  local ok, r = pcall(
+  local ok, r, update = pcall(
     async.with_repos,
     { p.name },
     ---@async
     function()
-      return git.fetch(p.path, read)
+      local fetched = git.fetch(p.path, read)
+      -- Before the lock goes: an update waiting for it moves the repo, and what was read
+      -- before that would be kept after it, as an update still to come.
+      return fetched, fetched.code == 0 and compare(p) or nil
     end
   )
   if metered and p.activity == 'checking' then
@@ -166,7 +165,7 @@ local function check_one(p)
     log.debug('check', '%s: fetch failed: %s', p.name, err)
     return nil, err ~= '' and err or ('git exited with ' .. r.code)
   end
-  return compare(p)
+  return update
 end
 
 ---@class pep.CheckResult
@@ -301,11 +300,26 @@ local function run(names, unasked)
   local before = full and keep_time(now) or 0
   log.debug('check', 'check %s, %d at a time', plugins, parallel)
   events.emit('Checking', { names = nothing_yet(plugins).names })
-  local d = each(plugins, check_one, function(p, done)
+  local reached = 0
+  local ok, d = pcall(each, plugins, check_one, function(p, done)
+    reached = done
     if events.has('Progress') then
       events.emit('Progress', { title = title, name = p.name, done = done, total = #plugins, status = 'running' })
     end
   end)
+  if not ok then
+    -- Closed, or it failed. Whoever shows a check under way must hear that it is over, and
+    -- it was no full check: the next open tries again. In a task of its own, as this one
+    -- may be closing and can wait for nothing more.
+    if full then
+      spawn('check time', keep_time, before, now)
+    end
+    if events.has('Progress') then
+      events.emit('Progress', { title = title, done = reached, total = #plugins, status = 'done' })
+    end
+    events.emit('Checked', checked(nothing_yet({})))
+    error(d, 0)
+  end
   if events.has('Progress') then
     events.emit('Progress', { title = title, done = #plugins, total = #plugins, status = 'done' })
   end
@@ -393,7 +407,7 @@ function M.start()
     if #all > 0 then
       cloned = os.time()
       log.debug('check', 'all %d plugins were just cloned: that counts as a full check', #all)
-      spawn('keep the time', keep_time, cloned)
+      spawn('check time', keep_time, cloned)
     end
   end)
   events.on('Pack', function(d)

@@ -7,7 +7,7 @@
 --   :Pep update pep       update pep itself
 --   :Pep get [name..]     all vim.pack.get() tells: branches, tags, where an update goes
 --   :Pep restore [name..] back to the commits the lockfile records; ! without asking
---   :Pep sync             install what is missing, then clean
+--   :Pep sync             install what is missing, clean, then check for updates
 --   :Pep clean            delete what no spec names any more; ! without asking
 --   :Pep del name..       delete plugins from disk; ! without asking
 --   :Pep build name..     run builds again

@@ -1,5 +1,5 @@
 -- pep alone: with `addons = false`, and its add-ons not even loadable, it installs, builds,
--- loads, updates and cleans, and vim.pack's own output is left as it is.
+-- loads, checks, updates and cleans, and vim.pack's own output is left as it is.
 local H = dofile(vim.env.PEP_ROOT .. '/tests/helpers.lua')
 local pep = require('pep')
 
@@ -44,11 +44,25 @@ H.after_startup(function()
   for _, name in ipairs({ 'stats', 'components', 'progress', 'messages' }) do
     H.eq(pep[name], nil, 'no pep.' .. name)
   end
-  H.eq({ type(pep.check), type(pep.updates) }, { 'function', 'function' }, 'check and updates are in core')
   H.eq(pep.base_stats().count, 2, 'base_stats() is always there')
   H.eq(#pep.plugins(), 2, 'and so is plugins()')
 
+  -- A check finds an update, and moves nothing.
+  H.eq(vim.fn.getcompletion('Pep check ', 'cmdline'), { 'alpha.nvim', 'gamma' }, ':Pep check completes plugins')
+  local disk, gamma = require('pep.disk'), H.plugin('gamma')
+  local function at()
+    gamma.rev = nil
+    return disk.rev(gamma)
+  end
+  local before = at()
   H.commit(dir, 'new')
+  vim.cmd('Pep check')
+  H.wait(function()
+    return H.noted('^1 update: gamma %(1 commit%) · in')
+  end, 'the check', 15000)
+  H.eq(pep.updates().gamma.commits, 1, 'pep.updates() has what it found')
+  H.eq(at(), before, 'and gamma is where it was')
+
   vim.cmd('Pep! update gamma')
   H.wait(function()
     return H.noted('^updated 1 plugin: gamma')
@@ -56,11 +70,16 @@ H.after_startup(function()
   H.wait(function()
     return vim.g.built == 2
   end, 'its build')
+  H.eq(at(), H.sh({ 'git', 'rev-parse', 'HEAD' }, dir), 'gamma moved')
+  H.eq(pep.updates(), {}, 'which settles what the check found')
+  H.eq({ pep.load('gamma'), gamma.state }, { true, 'loaded' }, 'and it loads when asked')
 
-  H.eq(vim.list_contains(vim.fn.getcompletion('Pep ', 'cmdline'), 'check'), true, ':Pep check is in core')
   vim.cmd('Pep! sync')
   H.wait(function()
     return H.noted('^nothing to clean')
   end, 'sync to clean')
+  H.wait(function()
+    return H.noted('^2 plugins up to date · in')
+  end, 'and to check', 15000)
   H.eq(swapped, false, 'what vim.pack prints was left alone')
 end)

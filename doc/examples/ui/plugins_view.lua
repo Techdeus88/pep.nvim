@@ -43,7 +43,7 @@ local ns = api.nvim_create_namespace('demo.plugins')
 
 -- Data ------------------------------------------------------------------------
 
--- `updates`, `check` and the like come from pep's add-ons, so each may not be there.
+-- pep.updates() and pep.check() are part of pep itself: there with every add-on off.
 local has_pep, pep = pcall(require, 'pep')
 local live = has_pep and #pep.plugins() > 0
 
@@ -82,7 +82,7 @@ local sample_updates = {
 ---@return table<string, { from: string, to: string, commits: integer }>
 local function updates()
   if live then
-    return pep.updates and pep.updates() or {}
+    return pep.updates()
   end
   return sample_updates
 end
@@ -343,10 +343,6 @@ local tabs = {
   },
 }
 
-if live and not pep.updates then
-  table.remove(tabs, 2)
-end
-
 --- Scroll to the first line. A window that opens small has scrolled to its cursor.
 function M.top()
   api.nvim_win_call(win or 0, function()
@@ -578,16 +574,13 @@ end
 map('U', function()
   act('update', true)
 end)
-if not live or pep.check then
-  map('c', function()
-    act('check', true)
-  end)
-end
+map('c', function()
+  act('check', true)
+end)
 
 --- The keys worth showing, as { text, highlight } pairs.
 M.hints = {}
-local check_hint = (not live or pep.check) and 'c check' or ''
-for _, hint in ipairs({ '<CR> details', 's style', 'u update', check_hint, 'q close' }) do
+for _, hint in ipairs({ '<CR> details', 's style', 'u update', 'c check', 'q close' }) do
   local key, what = hint:match('^(%S+)(.*)$')
   if key then
     vim.list_extend(M.hints, { { ' ' .. key, 'Special' }, { what .. ' ', 'Comment' } })
