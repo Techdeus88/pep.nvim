@@ -1,0 +1,945 @@
+*pep.nvim.txt*         An async plugin manager for Neovim, built on |vim.pack|
+
+                                                              *pep* *pep.nvim*
+
+pep comes in two halves. The CORE installs, builds, loads, checks and updates
+your plugins, and is complete on its own. The ADD-ONS show you what the core
+is doing. Each can be configured, turned off, or replaced with yours.
+
+==============================================================================
+CONTENTS                                                        *pep-contents*
+
+   1. Introduction ............................ |pep-introduction|
+   2. Install ................................. |pep-install|
+   3. Quick start ............................. |pep-quickstart|
+
+  THE CORE
+   4. The core ................................ |pep-core|
+   5. Startup ................................. |pep-startup|
+   6. Options ................................. |pep-options|
+   7. Specs ................................... |pep-specs|
+   8. When plugins load ....................... |pep-loading|
+   9. Builds .................................. |pep-builds|
+  10. Commands ................................ |pep-commands|
+  11. Checks and updates ...................... |pep-updates|
+  12. Lua API ................................. |pep-api|
+  13. Events .................................. |pep-events|
+
+  THE ADD-ONS
+  14. Add-ons ................................. |pep-addons|
+  15. ui: the drawer .......................... |pep-ui|
+  16. messages ................................ |pep-messages|
+  17. stats ................................... |pep-stats|
+  18. components .............................. |pep-components|
+  19. Write your own .......................... |pep-addon-write|
+
+  BOTH
+  20. Core and add-ons together ............... |pep-together|
+  21. Coming from lazy.nvim ................... |pep-lazy|
+  22. Troubleshooting ......................... |pep-troubleshooting|
+
+==============================================================================
+1. INTRODUCTION                                             *pep-introduction*
+>
+    your specs
+        |
+        v
+    +------------------------- core --------------------------+
+    | read specs > install > build > load > check > update    |
+    |                 |                                       |
+    |                 +-- vim.pack: clones, lockfile, disk    |
+    +-----------+--------------------------------^------------+
+                | events, reports                | API and :Pep
+                v                                |
+    +------------------------ add-ons -----------+------------+
+    | ui           messages         stats        components   |
+    | the drawer   what you see     load times   statusline   |
+    +---------------------------------------------------------+
+<
+|vim.pack| owns the disk: clones, checkouts, the lockfile, deleting. pep's
+core owns the session: what to install, what to load and when, builds, checks
+and commands. Add-ons listen to the core and show it, or call its public API
+for you. The core never depends on an add-on.
+
+Everything pep waits for runs in a `vim.async` task, so a fetch or a shell
+build does not hold up your editor. There are two exceptions: |pep.load()|
+waits for its answer, and |vim.pack| itself holds Neovim for a moment while it
+moves checkouts.
+
+==============================================================================
+2. INSTALL                                                       *pep-install*
+
+pep needs `git`, and a Neovim that has both |vim.pack| and `vim.async` (0.13
+or later). If either is missing it says so and stays off.
+
+At the top of your |init.lua|: >lua
+
+    local path = vim.fn.stdpath('data') .. '/site/pack/core/opt/pep.nvim'
+    if not vim.uv.fs_stat(path) then
+      vim.fn.system({
+        'git', 'clone', '--filter=blob:none',
+        'https://github.com/Techdeus88/pep.nvim', path,
+      })
+    end
+    vim.cmd.packadd('pep.nvim')
+<
+That is |vim.pack|'s own folder, which lets pep keep itself up to date: see
+|pep-self|. Clone it there instead of calling |vim.pack.add()| yourself. The
+first |vim.pack| call of a session installs everything in your lockfile, and
+pep should be the one to make it.
+
+Run `:helptags ALL` once to find this help with |:help|.
+
+==============================================================================
+3. QUICK START                                                *pep-quickstart*
+
+In init.lua, after the lines above: >lua
+
+    vim.g.mapleader = ' '
+    require('pep').setup({
+      colorscheme = 'tokyonight',
+      specs = { import = 'plugins' },
+    })
+<
+In lua/plugins/editor.lua, or any file in that folder: >lua
+
+    return {
+      { 'folke/tokyonight.nvim' },
+      { 'nvim-mini/mini.ai', opts = { n_lines = 200 } },
+      {
+        'nvim-telescope/telescope.nvim',
+        deps = { 'nvim-lua/plenary.nvim' },
+        cmd = 'Telescope',
+        keys = {
+          { '<leader>ff', '<cmd>Telescope find_files<cr>', desc = 'Files' },
+        },
+      },
+    }
+<
+Start Neovim. pep asks before it installs what is missing, and the drawer
+opens so you can watch. Then: >vim
+
+    :Pep            " open the drawer, or close it
+    :Pep check      " see which plugins have updates
+    :Pep update     " review and apply them
+<
+==============================================================================
+4. THE CORE                                                         *pep-core*
+
+Everything from here to |pep-events| works without any add-on: >lua
+
+    require('pep').setup({ addons = false })
+<
+                                                                   *pep-alone*
+pep alone installs, builds, loads, checks and updates, and has every command
+in |pep-commands| and every function in |pep-api|. It speaks through
+|vim.notify()|, |vim.pack| shows its own progress, questions use |confirm()|,
+and a bare |:Pep| prints a summary.
+
+==============================================================================
+5. STARTUP                                                       *pep-startup*
+
+ 1. |pep.setup()| reads your specs, from files or inline.
+ 2. Missing plugins wait until the UI is up, so you can see them arrive. What
+    is already on disk starts right away. When plugins in your lockfile are
+    missing, as on a new machine, all of them wait: the first |vim.pack| call
+    installs those too.
+ 3. The plugin of your `colorscheme` loads before all others.
+ 4. `init` hooks run, and triggers are set up.
+ 5. `now` plugins load in order, dependencies first.
+ 6. `later` plugins load once the UI is up, a few milliseconds at a time.
+ 7. Trigger plugins load when their trigger comes.
+
+|pep.setup()| does not wait for installs or builds. Code in init.lua that
+needs a plugin belongs in that plugin's `config`, or after |pep.load()|.
+
+==============================================================================
+6. OPTIONS                                         *pep-options* *pep.setup()*
+
+Call `require('pep').setup({opts})` once. Everything in {opts} is optional.
+
+                                                            *pep-option-specs*
+specs            What to read: a module path under lua/ in your config, a
+                 folder (starting with `/`, `~` or `.`), specs, a list of
+                 these, or `{ import = ... }` with one or more paths.
+                 Default: `{ import = { 'plugins' } }`. Yours replaces it.
+
+                                                           *pep-option-addons*
+addons           By name: `true`, `false`, a table of options, a module name,
+                 or a function. Those you leave out keep their defaults.
+                 `false` in place of the table turns all of them off. See
+                 |pep-addons|. Default: `ui`, `messages`, `stats` and
+                 `components` on.
+
+                                                      *pep-option-colorscheme*
+colorscheme      The name you would give |:colorscheme|. Its plugin installs
+                 and loads before all others, and pep applies it then.
+                 Default: pep leaves your colors alone.
+
+                                                          *pep-option-confirm*
+confirm          Ask before installing, and review updates before they apply.
+                 Deleting asks either way. Default: `true`
+
+                                                            *pep-option-defer*
+defer            Wait for the UI before installing what is missing. May be a
+                 function that returns it. Default: `true`
+
+                                                    *pep-option-build_timeout*
+build_timeout    Seconds a `function(p, done)` build may take to call `done`.
+                 Default: `300`
+
+                                                           *pep-option-module*
+module           |require()| of a waiting plugin's module loads that plugin.
+                 Default: `true`
+
+                                                             *pep-option-self*
+self             Keep pep itself in |vim.pack|. A table pins it: |pep-self|.
+                 Default: `true`
+
+                                                              *pep-option-dev*
+dev              The folder that plugins with `dev = true` load from, each in
+                 a folder of its name. Default: none
+
+                                                  *pep-option-disable_runtime*
+disable_runtime  Plugins in $VIMRUNTIME/plugin to skip, by file name. Works
+                 only from init.lua. Default: `{ 'gzip', 'tarPlugin' }`
+
+                                                       *pep-option-start_time*
+start_time       `vim.uv.hrtime()` from the first line of your init.lua, for
+                 the startup time to count from. Default: when Neovim started
+
+                                                            *pep-option-debug*
+debug            Log every step pep takes. See |pep-log|. Default: `false`
+
+==============================================================================
+7. SPECS                                                           *pep-specs*
+
+A spec is a |vim.pack.Spec| with pep's fields beside it. They may also be in
+its `data`, which wins when both set one. A string is the shortest spec: >lua
+
+    return {
+      'tpope/vim-sleuth',
+      { 'stevearc/oil.nvim', opts = {}, load = 'now' },
+      { src = 'https://codeberg.org/user/plugin.nvim', version = 'main' },
+    }
+<
+WHERE IT COMES FROM
+
+[1], src         `owner/repo` for GitHub, or anything git can clone.
+name             The plugin's name. Default: the end of `src`.
+version          A branch, tag or commit, or `vim.version.range('1.*')`.
+                 `branch`, `tag` and `commit` work too.
+dir              A local folder to load from. |vim.pack| never touches it, and
+                 checks leave it out.
+dev              `true`: `dir` is the folder of its name in |pep-option-dev|.
+
+WHETHER AND WHEN IT LOADS
+
+enabled          `false`, or a function that returns it: not installed and
+                 never loaded.
+cond             `false`, or a function that returns it: installed, but not
+                 loaded this session. See |pep.enable()|.
+deps             Plugins to load first: names of other specs, or specs. One
+                 only named here loads when something needs it.
+load             See |pep-loading|.
+event, ft, cmd, keys
+                 See |pep-triggers|.
+module           `false`: |require()| of its modules does not load it.
+replay           For a `later` plugin: the autocmds it brings also run for
+                 files that are open already.
+
+WHAT RUNS                                                          *pep-hooks*
+
+init             `function(p)`: at every startup, before the plugin loads.
+opts             A table for the plugin's `setup()`. Or `function(p, opts)`,
+                 which fills in `opts` or returns a table. `false`: none.
+main             The module whose `setup()` gets `opts`. pep finds it by the
+                 plugin's name; set this when it says it cannot tell.
+config           `function(p, opts)`: runs in place of `setup(opts)`. `true`
+                 calls `setup()` even without `opts`; `false` never calls it.
+after            `function(p)`: after the plugin is loaded and configured.
+build            See |pep-builds|.
+
+{p} is the plugin's record, as |pep.plugin()| gives it. Each hook runs in a
+task, so it may await. One that fails is reported, and does not stop other
+plugins.
+
+SEVERAL SPECS OF ONE PLUGIN                                   *pep-spec-merge*
+
+They become one. Tables merge, triggers add up, and later values win. An
+`opts` function that takes `opts` runs after the tables, so it can extend
+them. In `keys`, `{ lhs, false }` drops a key that an earlier spec set.
+
+==============================================================================
+8. WHEN PLUGINS LOAD                                             *pep-loading*
+
+load             When~
+'now'            During startup.
+'later'          Once the UI is up. The default without a trigger.
+'trigger'        On a trigger. The default with one.
+'now_if_args'    'now' if Neovim was started with a file, else 'later'.
+'later_if_args'  'later' if Neovim was started with a file, else 'now'.
+
+Dependencies always load first, whatever their own `load` says.
+
+TRIGGERS                                                        *pep-triggers*
+
+event            An |autocmd-events| name, or one with a pattern:
+                 `'User MyEvent'`. `'VeryLazy'` means `later`.
+ft               A filetype.
+cmd              An Ex command.
+keys             An lhs the plugin maps itself, or `{ lhs, rhs, ... }` for a
+                 mapping of yours. Beside those: `mode` (default `'n'`), `ft`,
+                 `desc`, and the options of |vim.keymap.set()|.
+
+Each takes one value or a list: >lua
+
+    return {
+      { 'lewis6991/gitsigns.nvim', event = { 'BufReadPre', 'BufNewFile' } },
+      { 'some/markdown.nvim', ft = 'markdown' },
+      {
+        'folke/flash.nvim',
+        keys = {
+          {
+            's',
+            function() require('flash').jump() end,
+            mode = { 'n', 'x' },
+            desc = 'Flash',
+          },
+        },
+      },
+    }
+<
+What triggered the load then happens for real: the command runs with its
+range, bang and arguments, the key is fed again, and the autocmds the plugin
+brought run for the event.
+
+REQUIRE                                                          *pep-require*
+
+|require()| of a waiting plugin's module loads that plugin. If the load has to
+wait, for a build say, |require()| fails and says why. It never waits.
+
+==============================================================================
+9. BUILDS                                                         *pep-builds*
+
+`build` runs after a plugin installs or updates. It is one of:
+
+`'make'`                 A shell command, run in the plugin's folder.
+`':TSUpdate'`            An Ex command the plugin defines.
+`function(p)`            Lua. It may await.
+`function(p, done)`      Lua that calls `done(ok, msg)` when it is over,
+                         within |pep-option-build_timeout|.
+`{ ... }`                A list of these, in order. The first to fail ends it.
+
+A plugin loads only after its build, and those of its dependencies. Two builds
+run at once. One cut short by quitting Neovim runs again at the next start. To
+run one by hand: `:Pep build {name}`.
+
+==============================================================================
+10. COMMANDS                                             *pep-commands* *:Pep*
+
+The `!` goes after `Pep`: `:Pep! update`. Plugin names complete with <Tab>.
+
+:Pep                     With the ui add-on, open or close the drawer.
+                         Without, the same as `:Pep status`.
+
+                                                                 *:Pep-status*
+:Pep status              Count the plugins by state, and say what is on disk.
+
+                                                                  *:Pep-check*
+:Pep check [name..]      Fetch, and say which plugins have updates. Moves
+                         none.
+
+                                                                 *:Pep-update*
+:Pep[!] update [name..]  Update. Opens |vim.pack|'s review, where |:write|
+                         applies the updates and |:quit| does not. With `!`,
+                         or with `confirm = false`, there is no review.
+
+                                                             *:Pep-update-pep*
+:Pep[!] update pep       Update pep itself. See |pep-self|.
+
+                                                                *:Pep-restore*
+:Pep[!] restore [name..] Go back to the commits in the lockfile.
+
+                                                                   *:Pep-sync*
+:Pep[!] sync             Install what is missing, clean, then check.
+
+                                                                  *:Pep-clean*
+:Pep[!] clean            Delete plugins that no spec names. Deletes nothing
+                         while a spec file is broken, as its plugins would
+                         look unused.
+
+                                                                    *:Pep-del*
+:Pep[!] del {name..}     Delete plugins. One still in your specs installs
+                         again at the next start.
+
+                                                                  *:Pep-build*
+:Pep build {name..}      Run builds again.
+
+                                                                   *:Pep-load*
+:Pep load {name..}       Load plugins now, also those `cond` turned off.
+
+                                                                    *:Pep-get*
+:Pep get [name..]        What |vim.pack| knows: branches, tags, and where an
+                         update goes, as of the last fetch.
+
+                                                                    *:Pep-log*
+:Pep log                 Open this session's log.
+
+                                                               *:Pep-messages*
+:Pep messages            Open what pep said this session. From |pep-messages|.
+
+restore, sync, clean and del ask first; with `!` they do not.
+
+==============================================================================
+11. CHECKS AND UPDATES                                           *pep-updates*
+
+Checks are part of the core, like installs and loads. A check fetches several
+plugins side by side and compares; it moves nothing: >lua
+
+    local pep = require('pep')
+    pep.check()
+    pep.check({ 'flash.nvim', 'oil.nvim' })
+    vim.print(pep.updates())
+<
+A check holds a plugin's repo while it fetches, so an update of the same
+plugin waits its turn. An update clears what the check found. Plugins with a
+`dir` are left out, as they are yours.
+
+A check of every plugin is a FULL check. When the last one began is kept in
+pep/state.json in |stdpath()| "state", shared by every Neovim. What opens a
+list of your plugins can ask for a check that is due: >lua
+
+    require('pep').check(nil, { due = true })
+<
+That fetches when the last full check is over an hour old, and else only
+compares with what was last fetched, without the network. The drawer does this
+each time you open it. A first start counts as a full check. A check that was
+closed or failed does not.
+
+PEP ITSELF                                                          *pep-self*
+
+When pep is in |vim.pack|'s folder, see |pep-install|, it is kept in your
+lockfile beside your plugins, but is none of them: it has no row and no spec.
+`:Pep update pep` updates it, and the new code runs after a restart.
+
+By default it follows its own 1.x releases. Until there is one, it has nothing
+to move to. To follow the main branch: >lua
+
+    require('pep').setup({ self = { branch = 'main' } })
+<
+`self` takes `version`, `tag`, `branch` or `commit`, as a spec does. With
+`self = false`, keeping pep up to date is yours to do.
+
+==============================================================================
+12. LUA API                                                          *pep-api*
+
+All of these are in `require('pep')`. After |pep.setup()|, the global `pep` is
+the same table, unless you have a global of that name.
+
+Those that return a task do not wait. Await it in a task of your own: >lua
+
+    vim.async.run(function()
+      local result = vim.async.await(require('pep').check())
+      vim.print(result.updates)
+    end)
+<
+pep.add({specs})                                                   *pep.add()*
+    Add specs after setup(). They install and load as setup()'s would.
+
+pep.install()                                                  *pep.install()*
+    Install what your specs list and the disk lacks, and try failed installs
+    again. Returns a task.
+
+pep.check({names}, {opts})                                       *pep.check()*
+    Look for updates, moving none. {names} is a name, a list of them, or nil
+    for every plugin. A name there is no plugin for is reported. {opts}:
+      • offline  Compare with what was last fetched.
+      • due      See |pep-updates|.
+    Returns a task, which gives:
+      • names    What it checked.
+      • updates  By name: `{ from, to, commits }`.
+      • failed   By name: why its fetch failed.
+      • ms       How long it took.
+    Close the task to stop the check.
+
+pep.updates()                                                  *pep.updates()*
+    What checks found, by plugin name, as `updates` above. `commits` is 0 when
+    an update would move back.
+
+pep.get({names}, {opts})                                           *pep.get()*
+    What |vim.pack.get()| tells of plugins. With `offline = false` it fetches
+    first. Returns a task, which gives the list.
+
+pep.load({name})                                                  *pep.load()*
+    Load a plugin now, with its dependencies, and return whether it is loaded.
+    The one function that waits: ten seconds at most.
+
+pep.enable({name})                                              *pep.enable()*
+    Turn on a plugin that `cond` turned off, for this session. Returns a task.
+
+pep.ready()                                                      *pep.ready()*
+    A task that ends once your specs are read and the `now` plugins have
+    started.
+
+pep.plugin({name})                                              *pep.plugin()*
+    The plugin's record, or nil. Read it, do not change it. Among its fields:
+    `name`, `src`, `path`, `state`, `reason` (what loaded it, or turned it
+    off), `deps`, `activity`, `err`.
+    `state` is "registered", "pending", "loading", "loaded", "failed" or
+    "disabled".
+
+pep.plugins()                                                  *pep.plugins()*
+    Every plugin's record, in the order of your specs.
+
+pep.now({fn})                                                      *pep.now()*
+    Run {fn} right after the `now` plugins, or at once after startup.
+
+pep.later({fn}, {opts})                                          *pep.later()*
+    Run {fn} in turn with the `later` plugins. With `replay = true`, the
+    autocmds it adds also run for files that are open already.
+
+pep.now_if_args({fn})                                      *pep.now_if_args()*
+pep.later_if_args({fn})                                  *pep.later_if_args()*
+    As `load` with those names: |pep-loading|.
+
+pep.on({event}, {fn}, {opts})                                       *pep.on()*
+    Call {fn} with the payload of {event}, see |pep-events|, or of every event
+    for "*". {opts}: `once`, and `priority` (default 50, lower runs first).
+    Returns a function that stops it.
+
+pep.addon({name}, {value})                                       *pep.addon()*
+    Turn an add-on on, off, or put yours in its place. {value} is as under
+    |pep-option-addons|; default `true`. Returns whether it is on.
+
+pep.base_stats()                                            *pep.base_stats()*
+    `startup_ms`, `count` (how many plugins), and `source`, what the time
+    counts from: "init", "os" or "cpu".
+
+The add-ons bring these: |pep.open()|, |pep.close()|, |pep.toggle()|,
+|pep.messages()|, |pep.stats()|, |pep.components| and |pep.progress()|.
+
+==============================================================================
+13. EVENTS                                                        *pep-events*
+>lua
+    require('pep').on('Load', function(d)
+      local ms = d.ms.packadd + d.ms.config
+      vim.print(('%s loaded in %.1f ms'):format(d.plugin.name, ms))
+    end)
+<
+Your function runs inside pep's call, so keep it quick. {plugin} is a record,
+as |pep.plugin()| gives it.
+
+                                                          *pep-autocmd-events*
+Load, LoadError, Later and Done are also |User| autocmds: `User pepLoad`,
+`User pepLoadError`, `User pepLater` and `User pepDone`. Their `data` has the
+plugin's `name`, and `reason` and `err` where there is one.
+
+Event            Payload~
+
+SPECS
+Collect          value, origin, root: what a file gave. Set `value` to change
+                 it.
+Collected        entries, origin: every spec of one read. May be changed.
+Register         plugin: a spec became a plugin.
+
+LOADING
+State            plugin, from, to, reason
+LoadWait         plugin, reason, build: it waits for a build.
+LoadPre          plugin, reason. Set `cancel = true` to stop the load, and
+                 `cancel_reason` to say why.
+Step             plugin, name, start, ms, ok: one part of a load is over.
+Load             plugin, reason, ms = { packadd, config }
+LoadError        plugin, reason, err
+Later            (none): the `later` plugins have loaded.
+Done             (none): startup is over; on a first start, after the
+                 installs.
+Phase            name, ms, start: one part of startup is over.
+Run              when, where, ok, ms, err: a |pep.now()| or |pep.later()|
+                 function ran.
+
+THE DISK
+Activity         plugin, from, to: work on it began or ended. One of
+                 "installing", "updating", "deleting", "building", "checking",
+                 "getting", or nil.
+Installing       names
+Installed        names, failed, ms
+Checking         names
+Checked          names, updates, failed, ms, offline. `names` is empty when
+                 the check was closed or failed. After an offline one there
+                 was no Checking.
+Updating         names
+Updated          names, updated, failed, total, ms, restart
+Deleting         names
+Deleted          names, deleted, failed, ms
+Synced           (none): |:Pep-sync| installed and cleaned.
+Progress         title, done, total, name, status: how far long work is.
+Build            plugin, ok, ms, err, output
+BuildOutput      plugin, lines
+PackPre, Pack    kind, name, plugin, spec, path: from |PackChangedPre| and
+                 |PackChanged|.
+PackOpPre        op, names: pep is about to call |vim.pack|.
+PackOp           op, names, ok, ms, err: and did.
+
+WHAT PEP SAYS
+Report           msg, level, plugin. Set `handled = true` if you showed it.
+Answer           name, on: someone began or stopped answering:
+                 |pep-addon-answer|.
+Message          A message the messages add-on kept.
+Debug            (none): there are new debug lines.
+
+==============================================================================
+14. ADD-ONS                                                       *pep-addons*
+
+Add-ons are what you see of pep. Four come with it, all on by default:
+
+Add-on            Adds                         Without it~
+|pep-ui|          The drawer                   |:Pep| prints a summary
+|pep-messages|    Progress line, history       Plain |vim.notify()|
+|pep-stats|       Load times                   |pep.base_stats()|
+|pep-components|  Statusline parts             Nothing in your statusline
+
+Each is one async task. What it set up is gone when you turn it off, and the
+core does not notice. Set them up by name: >lua
+
+    require('pep').setup({
+      addons = {
+        ui = { size = 75 },     -- on, with options
+        stats = false,          -- off
+        messages = 'my.module', -- yours in its place
+      },
+    })
+<
+Those you leave out keep their defaults. |pep.addon()| does the same while
+Neovim runs.
+
+Installs, builds, loads, checks and updates are not add-ons: |pep-core|.
+Update checks were one once. A config that still has `addons.updates` is told
+to take it out.
+
+==============================================================================
+15. UI: THE DRAWER                                                    *pep-ui*
+
+A panel at the bottom of the screen that follows what pep does. It opens by
+itself while plugins install, and leaves you in your window. While it is open,
+nothing is printed beside it.
+
+pep.open()                                                        *pep.open()*
+pep.close()                                                      *pep.close()*
+pep.toggle()                                                    *pep.toggle()*
+    Open the drawer or go to it, close it, or whichever applies. |:Pep|
+    toggles. Opening it also asks for a check that is due: |pep-updates|.
+
+OPTIONS                                                       *pep-ui-options*
+
+size             How much of the screen it takes, in percent: 50, 75 or 100.
+                 Default: `50`
+numbers          Number the rows. Default: `false`
+
+VIEWS                                                           *pep-ui-views*
+
+Plugins          Every plugin in load order, with its state, commit and what
+                 loads it. Those pep works on now, and those with updates,
+                 come first.
+Triggers         Every event, filetype, command and key, the plugins behind
+                 each, and when it fired.
+Profile          A timeline of startup, and of each load after it: init,
+                 packadd, opts, config and after, for each plugin.
+Logs             What pep and |vim.pack| said. Its tab counts the warnings and
+                 errors you have not read.
+
+KEYS                                                             *pep-ui-keys*
+
+<Tab> <S-Tab>    The next view, the one before.
+<CR>             Open or close what is under the cursor.
+= +              Taller, shorter.
+#                Number the rows, or stop.
+q                Close the drawer.
+
+In Plugins:
+
+h l              Show other plugins: all, loaded, waiting, off, now, later, or
+                 trigger.
+<Space>          Select, or deselect. In Visual mode, all of those lines.
+a <Esc>          Select all or none, select none.
+gf               Go to the plugin's spec. The drawer closes.
+
+On the selected plugins, or else the one under the cursor:
+
+L                Load.
+u                Update.
+c                Check for updates.
+i                Get info from |vim.pack|, shown in the details.
+d                Delete, after a yes.
+U C I            Update, check, get info: every plugin.
+
+The drawer's 'filetype' is `pep`.
+
+COLORS                                                         *pep-ui-colors*
+
+Made from your colorscheme. Each is a highlight group; set one yourself and
+yours stays:
+
+The panel        PepNormal PepBar PepBarLine PepAlert PepBrand PepTab
+                 PepTabActive PepStartup PepKey
+Rows             PepRowCursor PepRowSelected PepCursorEdge PepMark PepName
+                 PepNameWaiting PepText PepDim PepTrack PepCommit PepUpdate
+States           PepLoaded PepWaiting PepBusy PepFailed PepOff PepOffName
+                 PepCond PepCondName
+What loads it    PepNow PepLater PepCmd PepKeys PepEvent PepFt PepDep PepFired
+Triggers         PepSection PepReady
+Profile          PepSpanInit PepSpanPackadd PepSpanOpts PepSpanConfig
+                 PepSpanAfter PepSpanPep PepSpanRun PepFast PepMedium PepSlow
+
+==============================================================================
+16. MESSAGES                                                    *pep-messages*
+
+Decides what you see of what pep says. It takes in pep's reports and what
+|vim.pack| was about to print, shows long work on one progress line, shows
+what came up during startup as one message, and keeps all of it.
+
+pep.messages()                                                *pep.messages()*
+    What was said this session, oldest first. |:Pep-messages| opens it.
+
+OPTIONS                                                 *pep-messages-options*
+
+level            The lowest of |vim.log.levels| that is shown. All are kept.
+                 Default: `vim.log.levels.INFO`
+progress         Show how far long work is. Default: `true`
+history          How many messages are kept. Default: `1000`
+
+==============================================================================
+17. STATS                                                          *pep-stats*
+
+pep.stats({opts})                                                *pep.stats()*
+    What |pep.base_stats()| gives, and:
+      • loads     What loaded, in order: `name`, `reason`, `ms`, `packadd`,
+                  `config`.
+      • load_ms   All of those together.
+      • now, later, trigger, disabled
+                  How many plugins load that way, or are off.
+    {opts}:
+      • plugins   Add `plugins`: a copy of every plugin's record.
+      • pack      Add `pack`: what |vim.pack| has on disk. nil while it is
+                  busy.
+>lua
+    local s = require('pep').stats()
+    print(('%d plugins in %.0f ms'):format(s.count, s.startup_ms))
+<
+==============================================================================
+18. COMPONENTS                               *pep-components* *pep.components*
+
+Text for your statusline, winbar or tabline. Each is empty when it has nothing
+to say. pep puts none of them anywhere for you.
+
+pep.components.status({opts})                        *pep.components.status()*
+    What pep is doing: `installing 3/12`.
+
+pep.components.progress({opts})                    *pep.components.progress()*
+    How far that is: a meter and a percent.
+
+pep.components.updates({opts})                      *pep.components.updates()*
+    How many plugins have an update: `↑ 3`.
+
+pep.progress()                                                *pep.progress()*
+    The first two as data, or nil when pep is idle: `kind`, `done`, `total`,
+    `percent`, `names`.
+>lua
+    vim.o.statusline = ' %f %m%='
+      .. "%{%v:lua.require'pep'.components.status()%} "
+      .. "%{%v:lua.require'pep'.components.progress()%} "
+      .. "%{%v:lua.require'pep'.components.updates()%} "
+<
+OPTIONS                                               *pep-components-options*
+
+hl               Highlight group. Your statusline's background stays.
+width            `progress`: how many cells the meter takes. Default: `10`
+icon             `updates`: what stands before the number. Default: `↑`
+
+Pass them in the call, or set them for good: >lua
+
+    require('pep').setup({
+      addons = {
+        components = {
+          updates = { hl = 'DiagnosticWarn' },
+          progress = false, -- leave it out
+        },
+      },
+    })
+<
+For lualine, heirline and mini.statusline, see doc/examples/statusline.lua.
+
+==============================================================================
+19. WRITE YOUR OWN                                           *pep-addon-write*
+
+An add-on is one async function, `fn(me, opts)`. While it is on, it is one
+running task. Give it a name of its own, or one of pep's to take its place: >lua
+
+    require('pep').setup({
+      addons = {
+        loaded = {
+          use = function(me, opts)
+            local count = 0
+            me.offer('loaded_count', function()
+              return count
+            end)
+            for _, data in me.events('Load') do
+              count = count + 1
+              vim.print(opts.prefix .. data.plugin.name)
+            end
+          end,
+          prefix = 'loaded: ',
+        },
+      },
+    })
+<
+`use` may also be a module that returns the function. Without options, give
+the function or the module's name alone.
+
+What you set up through {me} is undone when the add-on is turned off or fails:
+
+me.events({name}, ...)                                         *pep-me.events*
+    An iterator over |pep-events|, in order. It waits in between and misses
+    none.
+
+me.offer({name}, {fn})                                          *pep-me.offer*
+    Add `require('pep').{name}`. An error if pep has that already.
+
+me.command({name}, {def})                                     *pep-me.command*
+    Add `:Pep {name}`, or take over one of pep's. {def} has
+    `run = function(args, bang)`, and may have `complete = function()` that
+    returns a list.
+
+me.answer({name}, {fn})                     *pep-me.answer* *pep-addon-answer*
+    Answer something pep hands out, in its place:
+      • "Ask"     A yes or no about plugins. {fn} gets `verb`, `names` and
+                  `question`, may await, and returns the answer.
+      • "Report"  Something to tell you. {fn} gets the payload of Report. It
+                  must not wait; return false to leave it to pep.
+      • "Said"    What |vim.pack| was about to print. As "Report".
+    One add-on at a time may answer each. The messages add-on answers "Report"
+    and "Said".
+
+me.task({name}, {fn}, ...)                                       *pep-me.task*
+    Run {fn} beside the add-on's own loop. An error in it ends only that.
+
+me.defer({fn})                                                  *pep-me.defer*
+    Run {fn} when the add-on ends.
+
+See doc/examples/addon.lua for a complete one, and doc/examples/ui/ for other
+ways to show your plugins.
+
+==============================================================================
+20. CORE AND ADD-ONS TOGETHER                                   *pep-together*
+
+The core does the work each time. The add-ons change what you see of it.
+
+FIRST START
+  Core alone     Asks, clones, builds and loads what is missing.
+  With add-ons   The drawer opens and each row fills in. Your statusline shows
+                 how far it is.
+
+A CHECK
+  Core alone     Fetches, and reports one line.
+  With add-ons   Rows show each fetch. Plugins with updates move to the top,
+                 and your statusline shows `↑ 3`.
+
+AN UPDATE
+  Core alone     Moves the plugins, runs their builds, and reports.
+  With add-ons   Rows show each download and build, and `↑ 3` goes away.
+
+A LOAD THAT FAILS
+  Core alone     Reports the error, and goes on with the rest.
+  With add-ons   The row turns red, with the error in its details. Logs keeps
+                 it.
+
+A SLOW START
+  Core alone     |pep.base_stats()| has the total.
+  With add-ons   Profile shows which plugin took the time, and |pep.stats()|
+                 gives it to your dashboard.
+
+ONE CHECK, STEP BY STEP
+>
+    :Pep check
+      core: emits Checking             components: "checking 0/24"
+      core: fetches in parallel        ui: a percent on each row
+      core: emits Progress             messages: one progress line
+      core: keeps pep.updates(),
+            emits Checked              ui: updates on top; components: "^ 3"
+      core: reports "3 updates: ..."   messages: shows it, or only keeps it
+                                                 while the drawer is open
+<
+The add-ons work together without knowing each other:
+
+• While the drawer is open, messages prints nothing and keeps everything. The
+  Logs view shows what it kept.
+• With messages off, Logs reads the session's log file.
+• With ui off, messages and components still tell you what is going on.
+
+SETUPS IN BETWEEN
+
+Quiet: no drawer, only warnings, and the rest in your statusline: >lua
+
+    require('pep').setup({
+      addons = {
+        ui = false,
+        messages = { level = vim.log.levels.WARN },
+      },
+    })
+<
+Only the drawer: >lua
+
+    require('pep').setup({
+      addons = { messages = false, stats = false, components = false },
+    })
+<
+==============================================================================
+21. COMING FROM LAZY.NVIM                                           *pep-lazy*
+
+Most specs work as they are. pep understands `dependencies`, `lazy`, `branch`,
+`tag`, `commit`, `version = false`, `event = 'VeryLazy'` and `import`. What
+differs:
+
+• The plugin your functions get is pep's own record of it. Its folder is
+  `p.path`, not `p.dir`.
+• A plugin without a trigger loads `later`, once the UI is up. Use
+  `load = 'now'` or `lazy = false` for one you need at once.
+• There is no `priority`. Use |pep-option-colorscheme|, and `deps` for order.
+• A field pep does not know is ignored, with a warning.
+
+==============================================================================
+22. TROUBLESHOOTING                                      *pep-troubleshooting*
+
+THE LOG                                                              *pep-log*
+
+|:Pep-log| opens this session's. Each session that logs anything has a file of
+its own in pep/ in |stdpath()| "log"; the newest 20 are kept. To log every
+step pep takes, use |pep-option-debug|. To see those before |pep.setup()| too,
+set `vim.g.pep_debug = true` before pep loads, or start Neovim so: >sh
+
+    PEP_DEBUG=1 nvim
+<
+A PLUGIN DID NOT LOAD
+
+In the drawer, <CR> on its row shows why. Without it: >vim
+
+    :lua =require('pep').plugin('name').err
+<
+`:Pep load name` tries again.
+
+A PLUGIN DID NOT INSTALL
+
+|:Pep-sync| tries again.
+
+A PLUGIN I REMOVED IS STILL THERE
+
+|:Pep-clean| deletes it. If it deletes nothing, a spec file is broken: the
+warning names it.
+
+REQUIRE() FAILS IN INIT.LUA
+
+The plugin is not installed yet, or waits for a build. Move the code to its
+`config`, or call |pep.load()| first.
+
+==============================================================================
+vim:tw=78:ts=8:noet:ft=help:norl:

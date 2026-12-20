@@ -1,6 +1,6 @@
 -- Toast notifications: stacked floats that slide in and fade out. Replaces vim.notify
 -- for this session. No keys: they never take focus and go after 3 seconds.
--- Needs Neovim 0.13. Run: :luafile examples/ui/toasts.lua
+-- Needs Neovim 0.13. Run: :luafile doc/examples/ui/toasts.lua
 
 local function tween(ms, on_frame, on_done)
   local start = vim.uv.hrtime()

@@ -1,6 +1,6 @@
 -- Fuzzy picker with a preview: three floats laid out from one box. Replaces
 -- vim.ui.select for this session. Type to filter, <C-n>/<C-p> move, <CR> picks, <Esc> cancels.
--- Needs Neovim 0.13. Run: :luafile examples/ui/picker.lua
+-- Needs Neovim 0.13. Run: :luafile doc/examples/ui/picker.lua
 
 local api = vim.api
 local ns = api.nvim_create_namespace('demo.picker')

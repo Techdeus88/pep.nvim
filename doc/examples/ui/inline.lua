@@ -1,6 +1,6 @@
 -- Inline suggestion: a spinner, then a diff drawn in the text with extmarks, no window.
 -- Start it on a line of code. <Tab> accepts, <Esc> dismisses, while it shows.
--- Needs Neovim 0.13. Run: :luafile examples/ui/inline.lua
+-- Needs Neovim 0.13. Run: :luafile doc/examples/ui/inline.lua
 
 local api = vim.api
 local ns = api.nvim_create_namespace('demo.inline')

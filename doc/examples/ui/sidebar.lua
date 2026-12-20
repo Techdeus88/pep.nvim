@@ -1,6 +1,6 @@
 -- Sidebar tree: a real split that slides open and survives :only.
 -- <CR>, l or a double click opens, R refreshes, q closes.
--- Needs Neovim 0.13. Run: :luafile examples/ui/sidebar.lua
+-- Needs Neovim 0.13. Run: :luafile doc/examples/ui/sidebar.lua
 
 local function tween(ms, on_frame, on_done)
   local start = vim.uv.hrtime()

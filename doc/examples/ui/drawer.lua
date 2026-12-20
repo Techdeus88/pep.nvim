@@ -1,7 +1,7 @@
 -- Bottom drawer: your plugins in a split that slides up to half the screen, so you keep
 -- your code in view above it. q slides it back down; the other keys are in
 -- plugins_view.lua, which it needs beside it.
--- Needs Neovim 0.13. Run: :luafile examples/ui/drawer.lua
+-- Needs Neovim 0.13. Run: :luafile doc/examples/ui/drawer.lua
 
 local ratio = 0.5 -- how far up the screen it goes
 

@@ -1,6 +1,6 @@
 -- Modal dashboard: a centered float over a dimmed backdrop, showing your plugins.
 -- q or <Esc> closes it; the other keys are in plugins_view.lua, which it needs beside it.
--- Needs Neovim 0.13. Run: :luafile examples/ui/dashboard.lua
+-- Needs Neovim 0.13. Run: :luafile doc/examples/ui/dashboard.lua
 
 local api = vim.api
 local view = dofile(vim.fs.joinpath(vim.fs.dirname(debug.getinfo(1, 'S').source:sub(2)), 'plugins_view.lua'))

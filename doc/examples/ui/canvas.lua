@@ -1,6 +1,6 @@
 -- Pixel canvas: a terminal buffer with no process, two truecolor pixels per cell.
 -- <Space> pauses, q closes.
--- Needs Neovim 0.13. Run: :luafile examples/ui/canvas.lua
+-- Needs Neovim 0.13. Run: :luafile doc/examples/ui/canvas.lua
 
 local api = vim.api
 local W, H = math.min(60, vim.o.columns - 4), math.min(16, vim.o.lines - 6)

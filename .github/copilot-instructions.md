@@ -4,9 +4,9 @@
 
 - Run the full integration suite with `nvim -l tests/run.lua`.
 - Run one test case by passing its case-name substring, for example `nvim -l tests/run.lua loader` or `nvim -l tests/run.lua build_slots`.
-- Run static analysis with `luacheck lua plugin tests examples`.
-- Check formatting with `stylua --check lua plugin tests examples`.
-- Format Lua with `stylua lua plugin tests examples` when formatting changes are intended.
+- Run static analysis with `luacheck lua plugin tests doc/examples`.
+- Check formatting with `stylua --check lua plugin tests doc/examples`.
+- Format Lua with `stylua lua plugin tests doc/examples` when formatting changes are intended.
 
 The test runner must be invoked by Neovim, not standalone Lua: it creates local Git fixtures, launches a separate headless Neovim for each case, isolates XDG directories, and uses `PEP_ROOT`, `PEP_FIXTURES`, `PEP_HOME`, and `PEP_PHASE`. A case can declare `-- phases: N` to run repeatedly over the same isolated directories; `tests/helpers.lua` prints `pep: case done` only after the case assertions pass.
 
@@ -16,7 +16,7 @@ The test runner must be invoked by Neovim, not standalone Lua: it creates local 
 - `lua/pep/init.lua` is the public API and startup coordinator. Setup collects and normalizes specs, registers plugin records, installs missing plugins, runs `init` hooks, arms triggers, loads `now` plugins, and queues `later` work for after the UI is usable. `add()` repeats the same registration/activation flow after setup.
 - `spec.lua` converts user specs and imports into normalized `vim.pack` specs. PEP-specific fields live in `spec.data`; trigger fields (`event`, `ft`, `cmd`, `keys`, and registered custom fields) are interpreted by `handler.lua`. Dependencies are registered as plugin records and `graph.lua` computes dependency-first ranks and cuts one edge of declared cycles.
 - `state.lua` is the authoritative plugin registry and enforces legal state transitions (`registered -> pending -> loading -> loaded` or `failed`, with disabled/ retry paths). Do not mutate plugin state directly; use `state.set()` and `state.activity()`.
-- `disk.lua` is the only integration layer for `vim.pack` installs, updates, deletes, lockfile state, and pack events. `clone.lua` handles PEP’s pre-first-`vim.pack` local cloning path so deferred first-start installs can be asynchronous and cancellable.
+- `disk.lua` is the only integration layer for `vim.pack` installs, updates, deletes, lockfile state, and pack events.
 - `updates.lua` is the core's update checks: `pep.check()`, `pep.updates()`, `:Pep check`, and the check that ends `:Pep sync`. Like install, build, load and update, it works with `addons = false`. A check is a top-level task whose fetches are its children, so closing it stops them; each fetch and comparison holds its repo's lock; every `Checking` is followed by a `Checked`, also when the check was closed or failed.
 - `loader.lua` performs the load pipeline: wait for builds and dependencies, emit `LoadPre`, `packadd`, run `opts`/`config`/`after`, then mark the plugin loaded and emit `Load`. `build.lua` owns shell, Ex-command, and Lua builds; builds are plugin tasks and loads must wait for them.
 - `handler.lua` groups lazy triggers by event/filetype/command/key and installs one shared stub or autocmd per trigger. Trigger firing loads all matching plugins in graph order, then replays the original event or mapping when appropriate. `modules.lua` adds the optional `require()` searcher that loads a pending plugin providing the requested module.

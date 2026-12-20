@@ -1,6 +1,6 @@
 -- Statusline meter and a native progress message. Replaces the statusline for this
 -- session. Click the meter to cancel.
--- Needs Neovim 0.13. Run: :luafile examples/ui/progress.lua
+-- Needs Neovim 0.13. Run: :luafile doc/examples/ui/progress.lua
 
 local api = vim.api
 local eighths = { '▏', '▎', '▍', '▌', '▋', '▊', '▉' }

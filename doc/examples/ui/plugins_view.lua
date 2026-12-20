@@ -8,7 +8,7 @@
 --   <Tab>, 1-3          switch tabs            L / B  load it / build it
 --
 -- Not run by itself. Each dofile() of it is one view:
---   local view = dofile('examples/ui/plugins_view.lua')
+--   local view = dofile('doc/examples/ui/plugins_view.lua')
 --   local win = vim.api.nvim_open_win(view.buf, true, { split = 'right' })
 --   view.attach(win)
 
