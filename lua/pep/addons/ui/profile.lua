@@ -315,7 +315,7 @@ end
 ---@param ctx pep.Ctx
 ---@return pep.Row[]
 local function pep_sheet(id, ctx)
-  local pep, keep = require('pep'), require('pep.keep')
+  local pep, own = require('pep'), require('pep.own')
   local sheet = new_sheet(id, ctx)
   local opts = vim.tbl_extend('force', {}, pep.opts or {})
   if type(opts.specs) == 'table' and #opts.specs > 0 then
@@ -330,16 +330,14 @@ local function pep_sheet(id, ctx)
   end
   sheet:opts('given to pep.setup()', list, 'pep.default_opts')
 
-  local name ---@type string?
-  for n, k in pairs(keep.kept) do
-    name = k.self and n or name
-  end
+  local p = own.plugin()
+  -- Run from a checkout of yours, it is a `dir` plugin: vim.pack does not have it.
+  local name = p and not p.dir and p.name or nil
   sheet:pack(name or '', nil, not name and 'it does not have pep: you run it from ' .. short(pep.own_dir) or nil)
-  for _, spec in ipairs(name and keep.specs() or {}) do
-    local section = spec.name == name and sheet:section('spec', 'what pep hands vim.pack for itself')
-    if section then
-      sheet:fields(section, spec --[[@as table]], spec_fields)
-    end
+  if name then
+    local section = sheet:section('spec', 'what pep hands vim.pack for itself')
+    local spec = { src = p.src, name = p.name, version = p.version }
+    sheet:fields(section, spec, spec_fields)
   end
   return sheet.rows
 end

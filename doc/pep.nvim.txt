@@ -82,7 +82,7 @@ At the top of your |init.lua|: >lua
     end
     vim.cmd.packadd('pep.nvim')
 <
-That is |vim.pack|'s own folder, which lets pep keep itself up to date: see
+That is |vim.pack|'s own folder, so pep is one of your plugins there: see
 |pep-self|. Clone it there instead of calling |vim.pack.add()| yourself. The
 first |vim.pack| call of a session installs everything in your lockfile, and
 pep should be the one to make it.
@@ -190,10 +190,6 @@ build_timeout    Seconds a `function(p, done)` build may take to call `done`.
 
                                                            *pep-option-module*
 module           |require()| of a waiting plugin's module loads that plugin.
-                 Default: `true`
-
-                                                             *pep-option-self*
-self             Keep pep itself in |vim.pack|. A table pins it: |pep-self|.
                  Default: `true`
 
                                                               *pep-option-dev*
@@ -356,7 +352,8 @@ The `!` goes after `Pep`: `:Pep! update`. Plugin names complete with <Tab>.
                          or with `confirm = false`, there is no review.
 
                                                              *:Pep-update-pep*
-:Pep[!] update pep       Update pep itself. See |pep-self|.
+:Pep[!] update pep       Update pep itself: `pep` is an alias of its name. See
+                         |pep-self|.
 
                                                                 *:Pep-restore*
 :Pep[!] restore [name..] Go back to the commits in the lockfile.
@@ -422,17 +419,24 @@ closed or failed does not.
 
 PEP ITSELF                                                          *pep-self*
 
-When pep is in |vim.pack|'s folder, see |pep-install|, it is kept in your
-lockfile beside your plugins, but is none of them: it has no row and no spec.
-`:Pep update pep` updates it, and the new code runs after a restart.
+pep is one of your plugins, as lazy.nvim is in lazy: it has a row, it counts
+in |pep.stats()|, and checks and updates take it with the rest. It follows its
+default branch. Your |init.lua| loaded it, so it shows as loaded at `start`,
+first of all; its load time is how long |pep.setup()| took to read your specs
+and start the `now` plugins. |pep.delete()| never deletes it. The new code of
+an update runs after a restart. `:Pep update pep` and `pep.update('pep')`
+name it by its alias.
 
-By default it follows its own 1.x releases. Until there is one, it has nothing
-to move to. To follow the main branch: >lua
+To pin it, give it a spec of yours, which merges into its own: >lua
 
-    require('pep').setup({ self = { branch = 'main' } })
+    { 'Techdeus88/pep.nvim', version = vim.version.range('1.*') }
 <
-`self` takes `version`, `tag`, `branch` or `commit`, as a spec does. With
-`self = false`, keeping pep up to date is yours to do.
+When pep is in |vim.pack|'s folder, see |pep-install|, |vim.pack| keeps it in
+your lockfile. Run from a checkout anywhere else, it is a `dir` plugin: shown
+and counted, never updated or deleted.
+
+The `self` option is gone. A config that still gives it is told how to pin
+pep instead.
 
 ==============================================================================
 12. LUA API                                                          *pep-api*
@@ -525,7 +529,7 @@ pep.del({targets}, {opts})                                         *pep.del()*
     Delete plugins from disk: yours, or ones no spec names. {targets} is
     required: nil deletes nothing. Asks first unless `force`. One of your
     specs installs again at the next start; one loaded this session keeps its
-    code until a restart. pep itself is not deleted here. Returns a task,
+    code until a restart. pep itself is never deleted. Returns a task,
     which gives the names it deleted.
 
 pep.sync({opts})                                                  *pep.sync()*

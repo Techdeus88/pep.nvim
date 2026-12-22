@@ -278,9 +278,13 @@ H.after_startup(function()
   H.press('<CR>')
   H.eq(find('~ build_timeout'):match('%d+%s+default %d+'), '120  default 300', 'its options beside its defaults')
   H.eq(find('it does not have pep: you run it from') ~= nil, true, 'a checkout of yours')
-  require('pep.keep').kept['pep.nvim'] = { src = 'https://example.com/pep', path = H.root, self = true }
+  -- As setup() registers pep when vim.pack has it.
+  local own, state = require('pep.own'), require('pep.state')
+  own.name = 'pep.nvim'
+  state.plugins['pep.nvim'] = { name = 'pep.nvim', src = 'https://example.com/pep', data = {}, state = 'loaded' }
   H.press('<CR><CR>')
   shows('src = "https://example.com/pep"')
+  state.plugins['pep.nvim'], own.name = nil, nil
 
   -- Nothing to show, where the add-on came on too late to see it.
   pep.addon('ui', false)

@@ -323,16 +323,19 @@ function M.complete(lead, line)
     res = theirs.complete and theirs.complete() or {}
   elseif named[words[2]] then
     res = M.plugin_names()
-    if words[2] == 'update' then
+    -- pep's own record, by the name it is known by.
+    if words[2] == 'update' and not vim.list_contains(res, 'pep') then
       res[#res + 1] = 'pep'
     end
   elseif words[2] == 'del' or words[2] == 'get' or words[2] == 'clean' then
     -- What is on disk: your plugins, and those no spec names any more.
     local disk = require('pep.disk')
-    local keep = package.loaded['pep.keep']
+    local own = require('pep.own')
     local entries = vim.fn.isdirectory(disk.dir) == 1 and vim.fn.readdir(disk.dir) or {}
     res = vim.tbl_filter(function(name)
-      return not (keep and keep.kept[name]) and vim.fn.isdirectory(vim.fs.joinpath(disk.dir, name)) == 1
+      -- pep itself is no plugin to delete: it runs this.
+      local mine = words[2] == 'del' and own.is(name)
+      return not mine and vim.fn.isdirectory(vim.fs.joinpath(disk.dir, name)) == 1
     end, entries)
   else
     res = {}

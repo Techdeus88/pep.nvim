@@ -1,6 +1,6 @@
 -- phases: 4
 -- setup()'s options, as given: your `specs` replace the default and never mix with it, one
--- runtime plugin to disable may be a plain string, and `self` may be a table that pins pep.
+-- runtime plugin to disable may be a plain string, and `self`, which is gone, says how to pin pep.
 local H = dofile(vim.env.PEP_ROOT .. '/tests/helpers.lua')
 local pep = require('pep')
 
@@ -28,7 +28,7 @@ H.after_startup(function()
   if H.phase == 3 then
     H.eq(pep.runtime_off, { 'gzip' }, 'one as a string')
   elseif H.phase == 4 then
-    H.eq(H.noted('`self` should be'), false, 'a table is fine')
-    H.eq(rawequal(pep.opts.self, pin), true, 'and kept as it is')
+    H.eq(H.noted('^setup%(%): `self` is gone%. pep is one of your plugins: pin it with a spec'), true, 'self says how')
+    H.eq(pep.opts.self, nil, 'and is dropped')
   end
 end)

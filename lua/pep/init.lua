@@ -15,9 +15,9 @@ local build = require('pep.build')
 local disk = require('pep.disk')
 local events = require('pep.events')
 local handler = require('pep.handler')
-local keep = require('pep.keep')
 local loader = require('pep.loader')
 local modules = require('pep.modules')
+local own = require('pep.own')
 local spec = require('pep.spec')
 local state = require('pep.state')
 local theme = require('pep.theme')
@@ -38,7 +38,6 @@ local M = {}
 ---@field colorscheme? string your colorscheme, `oxocarbon` say: its plugin installs and loads before all others,
 ---and pep applies it then. default: pep leaves your colors alone
 ---@field dev? string the folder `dev = true` plugins load from, each in a folder named like it
----@field self? boolean|table keep pep itself updated through vim.pack; a table pins it; default true
 ---@field module? boolean require() of a plugin's module loads the plugin; default true
 ---@field disable_runtime? string|string[] the runtime plugins to disable, or one of them
 ---@field addons? boolean|table<string, pep.AddonValue> by name: false leaves one out, a table gives it options, a
@@ -55,7 +54,6 @@ M.default_opts = {
   confirm = true,
   defer = true,
   build_timeout = 300,
-  self = true,
   -- Process start, for the startup stat. Only the host's own `init.lua` can take it (this
   -- plugin is not loaded yet at that moment), so it is passed in rather than measured here.
   -- Without it, stats() counts from when the OS started the process (pep.clock).
@@ -93,7 +91,6 @@ local option_types = {
   dev = { 'string' },
   disable_runtime = { 'table', 'string' },
   module = { 'boolean' },
-  self = { 'boolean', 'table' },
   specs = { 'table', 'string' },
   start_time = { 'number' },
 }
@@ -182,6 +179,7 @@ end
 ---@param installed? integer how many plugins this start installed
 local function done(installed)
   log.debug('setup', 'Done: %d plugins installed', installed or 0)
+  own.done()
   events.emit('Done', {})
 end
 
@@ -329,7 +327,7 @@ end
 ---@field verb string
 ---@field names string[]
 ---@field question? string
----@field footer? boolean the question is about pep itself, which has no row
+---@field footer? boolean the question is about pep itself
 
 --- Ask yes or no about plugins, and wait for the answer: whoever answers `Ask` asks it
 --- their own way, else Neovim's confirm asks `question`.
@@ -758,17 +756,13 @@ local function plan(added, confirm, respecced)
       local ok, installed = pcall(
         ---@async
         function()
-          keep.seed()
+          own.seed()
           if #wait > 0 then
             -- On disk, but in a batch that waits: your colors need not.
             start_theme()
           end
           if #now > 0 then
             return install_all(now, ask_install(now, confirm))
-          elseif #install == 0 and next(keep.kept) and not disk.idle() then
-            -- None of yours to add: pep and its extensions still go to vim.pack.
-            log.debug('activate', 'nothing of yours to add: pep itself to vim.pack')
-            disk.add({})
           end
           return 0
         end
@@ -871,6 +865,7 @@ function M.setup(opts)
     return
   end
   opts = type(opts) == 'table' and opts or {}
+  own.start()
   M.opts = vim.tbl_deep_extend('force', M.default_opts, opts)
   -- Yours in place of the default, never merged with it: an empty list, or one with a key
   -- beside its items, would get the default `import` as well, and read lua/plugins too.
@@ -893,6 +888,12 @@ function M.setup(opts)
     _G.pep = M
   end
   local wrong = validate(M.opts)
+  if M.opts.self ~= nil then
+    -- pep is one of your plugins now: a spec of yours for it pins it.
+    wrong[#wrong + 1] =
+      "setup(): `self` is gone. pep is one of your plugins: pin it with a spec, { 'Techdeus88/pep.nvim', version = ... }"
+    M.opts.self = nil
+  end
   -- Before anything else happens, so they see all of it.
   updates.start()
   local addons = M.opts.addons == true and M.default_opts.addons or M.opts.addons
@@ -910,10 +911,15 @@ function M.setup(opts)
     'setup',
     ---@async
     function()
-      log.debug('setup', 'keep: pep itself from %s', M.own_dir)
-      keep.collect(M.own_dir, M.opts.self)
       local t = hrtime()
-      local added, respecced = spec.register(keep.drop(spec.collect(M.opts.specs, origin)))
+      local entries = spec.collect(M.opts.specs, origin)
+      -- pep's own first: a spec of yours for it merges into that.
+      local mine = own.entry(M.own_dir)
+      if mine then
+        table.insert(entries, 1, mine)
+      end
+      local added, respecced = spec.register(entries)
+      own.mark_loaded()
       log.debug('setup', 'specs: %d plugins registered in all', #state.list)
       phase('specs', t)
       return added, respecced
@@ -947,7 +953,7 @@ function M.add(specs)
     'add',
     ---@async
     function()
-      return spec.register(keep.drop(spec.collect({ specs }, origin)))
+      return spec.register(spec.collect({ specs }, origin))
     end
   )
   return registering
@@ -1071,7 +1077,7 @@ function M.install(targets)
       'add',
       ---@async
       function()
-        return spec.register(keep.drop(spec.collect({ fresh }, origin)))
+        return spec.register(spec.collect({ fresh }, origin))
       end
     )
   end
@@ -1198,14 +1204,13 @@ function M.update(targets, opts)
     return finished('update', false)
   end
   local names = names_of('update', targets)
-  local self = false
   if names then
-    self = vim.list_contains(names, 'pep') and not state.plugins.pep
-    names = known('update', names, { pep = true })
-    names = vim.tbl_filter(function(n)
-      return n ~= 'pep' or state.plugins.pep ~= nil
+    -- `pep` is pep's own record, by whatever name its folder has.
+    names = vim.tbl_map(function(n)
+      return n == 'pep' and not state.plugins.pep and own.name or n
     end, names)
-    if #names == 0 and not self then
+    names = known('update', names)
+    if #names == 0 then
       return finished('update', false)
     end
   end
@@ -1214,12 +1219,6 @@ function M.update(targets, opts)
     'update',
     ---@async
     function()
-      if self then
-        async.pawait(keep.update_now(not force))
-        if #names == 0 then
-          return true
-        end
-      end
       local ok, err = require('pep.disk').update(names, {
         force = force,
         offline = opts.offline,
@@ -1266,7 +1265,7 @@ local function clean(names, force)
       asked[n] = true
     end
     local kept_on = vim.tbl_filter(function(n)
-      return state.plugins[n] ~= nil or keep.kept[n] ~= nil
+      return state.plugins[n] ~= nil
     end, names)
     if #kept_on > 0 then
       events.report(
@@ -1319,8 +1318,8 @@ end
 
 --- Delete plugins from disk, by name: yours, or ones no spec names any more. Asks first,
 --- unless `force`; one of your specs installs again on the next start, and one in use this
---- session keeps its code loaded until a restart. pep itself is not deleted here: it is
---- kept through `self`. Await the task for what it deleted.
+--- session keeps its code loaded until a restart. pep itself is not deleted: it runs this.
+--- Await the task for what it deleted.
 ---@param targets pep.Targets
 ---@param opts? { force?: boolean }
 ---@return vim.async.Task<string[]>
@@ -1331,18 +1330,14 @@ function M.delete(targets, opts)
     return finished('delete', {})
   end
   local names = names_of('delete', targets) --[[@as string[] ]]
-  local own = {}
   names = vim.tbl_filter(function(name)
-    if keep.kept[name] then
-      own[#own + 1] = name
+    if own.is(name) then
+      -- It runs this: deleting it would leave the session without the code it loads next.
+      events.report(('delete(): %s is pep itself, which is running: not deleted'):format(name), levels.WARN)
       return false
     end
     return true
   end, names)
-  if #own > 0 then
-    local how = require('pep.usercmd').text('update pep')
-    events.report(('pep keeps %s itself: %s'):format(table.concat(own, ', '), how), levels.WARN)
-  end
   if #names == 0 then
     return finished('delete', {})
   end

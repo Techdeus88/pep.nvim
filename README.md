@@ -71,7 +71,8 @@ end
 vim.cmd.packadd('pep.nvim')
 ```
 
-That is `vim.pack`'s own folder, which lets pep keep itself up to date. Clone it there instead of
+That is `vim.pack`'s own folder, so pep is one of your plugins there: in the lockfile, checked and
+updated with the rest. Clone it there instead of
 calling `vim.pack.add()` yourself: the first `vim.pack` call of a session installs everything in
 your lockfile, and pep should be the one to make it.
 
@@ -217,7 +218,7 @@ once. A build cut short by quitting Neovim runs again at the next start.
 | `:Pep status` | Count plugins by state, and say what is on disk | |
 | `:Pep check [name..]` | Fetch, and say which have updates. Moves nothing | |
 | `:Pep update [name..]` | Update. Opens `vim.pack`'s review: `:write` applies, `:quit` does not | No review |
-| `:Pep update pep` | Update pep itself | Without asking |
+| `:Pep update pep` | Update pep itself, by this alias or by its name | Without asking |
 | `:Pep restore [name..]` | Go back to the commits in the lockfile | Without asking |
 | `:Pep sync` | Install what is missing, clean, then check | Without asking |
 | `:Pep clean [name..]` | Delete plugins that no spec names: all, or these | Without asking |
@@ -435,7 +436,6 @@ require('pep').setup({
   defer = true, -- wait for the UI before installing what is missing
   build_timeout = 300, -- seconds a build that calls done() may take
   module = true, -- require() of a plugin's module loads it
-  self = true, -- keep pep itself in vim.pack; a table pins it
   dev = nil, -- '~/projects': where plugins with dev = true are
   disable_runtime = { 'gzip', 'tarPlugin' }, -- Neovim's own plugins to skip
   start_time = nil, -- vim.uv.hrtime() from the first line of your init.lua
@@ -443,12 +443,18 @@ require('pep').setup({
 })
 ```
 
-By default pep follows its own 1.x releases. Until there is one, `:Pep update pep` has nothing to
-move to. To follow the main branch:
+### pep itself
+
+pep is one of your plugins, as lazy.nvim is in lazy. It has a row, it counts in `stats()`, and
+`check` and `update` take it with the rest; it follows its default branch. It was loaded by your
+`init.lua`, so it shows as loaded at `start`, first of all, and its load time is how long `setup()`
+took. `delete()` never deletes it. To pin it, give it a spec, which merges into its own:
 
 ```lua
-require('pep').setup({ self = { branch = 'main' } })
+{ 'Techdeus88/pep.nvim', version = vim.version.range('1.*') }
 ```
+
+Run from a checkout outside `vim.pack`'s folder, it is a `dir` plugin: shown, never updated.
 
 ## Lua API
 

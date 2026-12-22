@@ -26,6 +26,8 @@ end, { priority = 1 })
 
 -- The cases test pep alone; one about an add-on names it in `addons`.
 require('pep').default_opts.addons = false
+-- And count only the plugins of the case's specs: pep's own record has a case of its own.
+require('pep.own').enabled = false
 
 --- A fixture repo as a src.
 ---@param name string

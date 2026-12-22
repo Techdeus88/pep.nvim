@@ -55,14 +55,6 @@ function M.path_of(p)
   return p.dir or vim.fs.joinpath(M.dir, p.name)
 end
 
---- Whether pep keeps `name` itself: pep or one of its extensions.
----@param name string
----@return boolean
-local function kept(name)
-  local keep = package.loaded['pep.keep']
-  return keep ~= nil and keep.kept[name] ~= nil
-end
-
 --- Whether vim.pack can be called now: pep has made the first call, and none runs.
 ---@return boolean
 function M.idle()
@@ -566,11 +558,6 @@ local function add(plugins, confirm, release)
     if held then
       specs, held = vim.list_extend(held, specs), nil
     end
-    -- pep and its extensions go with the first: vim.pack then tracks them, unannounced.
-    local keep = package.loaded['pep.keep']
-    for _, s in ipairs(keep and keep.specs() or {}) do
-      specs[#specs + 1] = s
-    end
     locked = pin_missing()
   end
   if not hold and (#specs > 0 or not synced) then
@@ -812,27 +799,6 @@ local function apply(asked, names, all, opts)
   return first_ok, first_err
 end
 
---- Every plugin vim.pack has, less what pep keeps itself.
----@async
----@param names? string[]
----@return string[]? nil: every one
-local function without_kept(names)
-  local keep = package.loaded['pep.keep']
-  if not (keep and next(keep.kept)) then
-    return names
-  end
-  local all = names
-  if not all then
-    local ok, list = call('get', nil, vim.pack.get, nil, { info = false })
-    all = ok and vim.tbl_map(function(d)
-      return d.spec.name
-    end, list) or nil
-  end
-  return all and vim.tbl_filter(function(name)
-    return not kept(name)
-  end, all)
-end
-
 --- vim.pack.update through pep, so the bus sees it. One that applies without the review
 --- tab is framed by Updating and Updated, and says how it ended; a review tab and a
 --- restore from the lockfile are not. While a check fetches a repo it updates, it waits
@@ -844,7 +810,7 @@ end
 function M.update(names, opts)
   opts = opts or {}
   log.debug('disk', 'update %s with %s', names or '(all)', opts)
-  local all = without_kept(names)
+  local all = names
   local repos = all or vim.tbl_map(function(p)
     return p.name
   end, state.list)
@@ -1053,7 +1019,7 @@ function M.orphans()
   local ok, list = M.get(nil, { info = false })
   local res = {}
   for _, d in ipairs(ok and type(list) == 'table' and list or {}) do
-    if not d.active and not state.plugins[d.spec.name] and not kept(d.spec.name) and not is_own(d.path) then
+    if not d.active and not state.plugins[d.spec.name] and not is_own(d.path) then
       res[#res + 1] = { name = d.spec.name, src = d.spec.src, path = d.path, rev = d.rev }
     end
   end
@@ -1129,8 +1095,7 @@ api.nvim_create_autocmd('PackChangedPre', {
   callback = function(ev)
     local d = ev.data
     log.debug('disk', 'PackChangedPre %s %s', d.kind, d.spec.name)
-    -- What pep keeps itself changes unannounced.
-    if kept(d.spec.name) or dropping[d.spec.name] then
+    if dropping[d.spec.name] then
       return
     end
     local p = record(d.spec.name)
@@ -1167,7 +1132,7 @@ api.nvim_create_autocmd('PackChanged', {
       -- vim.pack has its own lockfile entry for it now.
       pins[d.spec.name] = nil
     end
-    if kept(d.spec.name) or dropping[d.spec.name] then
+    if dropping[d.spec.name] then
       return
     end
     local p = record(d.spec.name)
