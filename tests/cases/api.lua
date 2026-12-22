@@ -84,6 +84,15 @@ H.after_startup(function()
   result(pep.install('alpha.nvim'))
   H.eq(H.noted('^nothing to install: alpha%.nvim is on disk'), true, 'install() of one on disk')
 
+  -- A name no plugin has: reported, and the task gives nothing, not another one's result.
+  H.eq(result(pep.install('typo')), {}, 'install() of an unknown name gives nothing')
+  -- In a list of one it is still a name, never a spec to clone.
+  H.eq(result(pep.install({ 'typo' })), {}, 'nor in a list of one')
+  H.eq(H.plugin('typo'), nil, 'no record for it')
+  H.eq(#vim.tbl_filter(function(n)
+    return n.msg:find('^install%(%): no plugin typo') ~= nil
+  end, H.notes), 2, 'each says so')
+
   -- delete() of a record; with nothing named, it deletes nothing.
   result(pep.delete())
   H.eq(H.noted('^delete%(%): which plugins'), true, 'delete() asks which')

@@ -448,7 +448,8 @@ require('pep').setup({
 pep is one of your plugins, as lazy.nvim is in lazy. It has a row, it counts in `stats()`, and
 `check` and `update` take it with the rest; it follows its default branch. It was loaded by your
 `init.lua`, so it shows as loaded at `start`, first of all, and its load time is how long `setup()`
-took. `delete()` never deletes it. To pin it, give it a spec, which merges into its own:
+took to read and register your specs, before any of them loads. `delete()` never deletes it, and
+`enabled` and `cond` do not apply to it. To pin it, give it a spec, which merges into its own:
 
 ```lua
 { 'Techdeus88/pep.nvim', version = vim.version.range('1.*') }

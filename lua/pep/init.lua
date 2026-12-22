@@ -179,7 +179,6 @@ end
 ---@param installed? integer how many plugins this start installed
 local function done(installed)
   log.debug('setup', 'Done: %d plugins installed', installed or 0)
-  own.done()
   events.emit('Done', {})
 end
 
@@ -294,6 +293,19 @@ end
 ---@param p pep.Plugin
 ---@return boolean on, string? why
 local function enabled(p)
+  if own.is(p) then
+    -- It runs this, so it is on whatever a spec says: off, it would be a loaded plugin
+    -- turned off, which no plugin can be.
+    if p.data.enabled ~= nil or p.data.cond ~= nil then
+      events.report(
+        '`' .. p.name .. '`: pep is running, so `enabled` and `cond` do not apply to it',
+        levels.WARN,
+        p.name
+      )
+      p.data.enabled, p.data.cond = nil, nil
+    end
+    return true
+  end
   for _, k in ipairs({ 'enabled', 'cond' }) do
     local v = p.data[k]
     if k == 'cond' and p.cond_override then
@@ -1082,7 +1094,8 @@ function M.install(targets)
     )
   end
   if names and #names == 0 then
-    return registering or finished('install', {})
+    -- Only an add of its own to wait for; never another registration's result.
+    return #fresh > 0 and registering or finished('install', {})
   end
   local only = names and {} or nil ---@type table<string, true>?
   for _, n in ipairs(names or {}) do
@@ -1210,6 +1223,16 @@ function M.update(targets, opts)
       return n == 'pep' and not state.plugins.pep and own.name or n
     end, names)
     names = known('update', names)
+    -- A local folder is yours: vim.pack never installed it, and raises on its name.
+    names = vim.tbl_filter(function(n)
+      local p = state.plugins[n]
+      if p.dir then
+        local whose = own.is(p) and 'pep runs from' or ('`%s` is'):format(n)
+        events.report(('update(): %s %s, which vim.pack does not update'):format(whose, p.dir), levels.WARN, n)
+        return false
+      end
+      return true
+    end, names)
     if #names == 0 then
       return finished('update', false)
     end
@@ -1303,6 +1326,11 @@ end
 ---@return vim.async.Task<string[]>
 function M.clean(targets, opts)
   opts = opts or {}
+  if not M.opts then
+    -- Before setup() no spec is read, and every plugin on disk would look like a stray.
+    events.report('clean(): call setup() first', levels.ERROR)
+    return finished('clean', {})
+  end
   local names = names_of('clean', targets)
   if names and #names == 0 then
     return finished('clean', {})
@@ -1325,6 +1353,10 @@ end
 ---@return vim.async.Task<string[]>
 function M.delete(targets, opts)
   opts = opts or {}
+  if not M.opts then
+    events.report('delete(): call setup() first', levels.ERROR)
+    return finished('delete', {})
+  end
   if targets == nil then
     events.report('delete(): which plugins? clean() deletes those no spec names', levels.WARN)
     return finished('delete', {})

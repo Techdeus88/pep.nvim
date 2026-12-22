@@ -121,9 +121,13 @@ function M.new_specs(targets)
       return
     end
     local name = name_of(v)
-    -- Only a spec with a source can install: `{ name = 'x' }` alone names one.
+    -- Only a spec with a source can install: `{ name = 'x' }` alone names one, and so does
+    -- `{ 'x' }`, as the string 'x' does. A src has a `/`, `owner/repo` or a URL; a local
+    -- plugin has its `dir`.
     local s = require('pep.spec').normalize(v)
-    if name and s and not state.plugins[name] then
+    local dir = v.dir or (type(v.data) == 'table' and v.data.dir)
+    local sourced = s ~= nil and (type(dir) == 'string' or s.src:find('/') ~= nil)
+    if name and sourced and not state.plugins[name] then
       res[#res + 1] = v
     end
   end

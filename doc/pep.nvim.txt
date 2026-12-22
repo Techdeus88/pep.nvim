@@ -422,9 +422,10 @@ PEP ITSELF                                                          *pep-self*
 pep is one of your plugins, as lazy.nvim is in lazy: it has a row, it counts
 in |pep.stats()|, and checks and updates take it with the rest. It follows its
 default branch. Your |init.lua| loaded it, so it shows as loaded at `start`,
-first of all; its load time is how long |pep.setup()| took to read your specs
-and start the `now` plugins. |pep.delete()| never deletes it. The new code of
-an update runs after a restart. `:Pep update pep` and `pep.update('pep')`
+first of all; its load time is how long |pep.setup()| took to read and
+register your specs, before any of them loads. |pep.delete()| never deletes
+it, and `enabled` and `cond` do not apply to it. The new code of an update
+runs after a restart. `:Pep update pep` and `pep.update('pep')`
 name it by its alias.
 
 To pin it, give it a spec of yours, which merges into its own: >lua

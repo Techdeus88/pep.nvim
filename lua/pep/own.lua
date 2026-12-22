@@ -1,7 +1,8 @@
 -- pep as one of your plugins. setup() puts its spec ahead of yours, so it has a record like
 -- any other: a row, a place in the counts and in pep.stats(), checks and updates. It is
 -- loaded already, since your init.lua ran it, so it is never armed or loaded again: its
--- load time is how long setup() took to read your specs and start the `now` plugins.
+-- load time is how long setup() took to read and register your specs. `enabled` and
+-- `cond` do not apply to it.
 --
 -- A spec of yours for pep.nvim merges into it, as two specs of one plugin do: pin it with
 --   { 'Techdeus88/pep.nvim', version = vim.version.range('1.*') }
@@ -117,18 +118,16 @@ function M.mark_loaded()
   end
   state.set(p, 'pending')
   state.set(p, 'loading')
-  -- First in the load order: nothing loads before it.
-  p.order = 0
-  state.set(p, 'loaded', 'start')
-end
-
---- setup() is done: its time is pep's load time.
-function M.done()
-  local p = M.plugin()
-  if p and setup_start and p.load_ms == nil then
+  -- First in the load order: nothing loads before it. A `now` plugin whatever a spec of
+  -- yours says, so stats() counts it once among now, later and trigger.
+  p.order, p.load, p.when = 0, 'now', 'now'
+  -- From setup() until your specs are registered: pep's own work, before any plugin of
+  -- yours loads or installs, so stats() counts no load twice.
+  if setup_start then
     p.load_ms = (vim.uv.hrtime() - setup_start) / 1e6
-    log.debug('own', 'pep: setup() took %.1fms', p.load_ms)
+    log.debug('own', 'pep: setup() registered your specs in %.1fms', p.load_ms)
   end
+  state.set(p, 'loaded', 'start')
 end
 
 --- Seed the lockfile with pep's entry when it has none, as vim.pack would write it.
