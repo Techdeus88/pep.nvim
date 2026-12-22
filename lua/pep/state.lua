@@ -55,6 +55,7 @@ M.startup_ms = nil
 ---@field failed_in? 'install'|'load'
 ---@field order? integer load sequence number
 ---@field load_ms? number how long its own load took: packadd and config, not its dependencies
+---@field load_times? { packadd: number, config: number } load_ms, in its two parts
 ---@field step? string the part of its load that runs now: init, packadd, opts, config or after
 ---@field steps? table<string, pep.Step> how each part went, by name
 ---@field built? pep.Step how its last build this session went

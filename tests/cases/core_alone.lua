@@ -41,10 +41,11 @@ H.after_startup(function()
   H.wait(function()
     return vim.g.built == 1
   end, 'the build')
-  for _, name in ipairs({ 'stats', 'components', 'progress', 'messages' }) do
+  for _, name in ipairs({ 'components', 'progress', 'messages' }) do
     H.eq(pep[name], nil, 'no pep.' .. name)
   end
   H.eq(pep.base_stats().count, 2, 'base_stats() is always there')
+  H.eq(pep.stats().count, 2, 'and stats(), with no add-on')
   H.eq(#pep.plugins(), 2, 'and so is plugins()')
 
   -- A check finds an update, and moves nothing.

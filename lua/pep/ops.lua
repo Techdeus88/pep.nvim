@@ -6,11 +6,12 @@
 --           installed 3 plugins · in 2.1s, when each was reported as it installed
 --   update  updated 2 plugins: a, b · in 0.8s · restart to use the new code of what was loaded
 --   del     deleted 1 plugin: a · in 0.1s
+--   build   built 2 plugins: a, b · 1 plugin failed: c · in 3.4s
 --   get     12 plugins on disk · 10 added this session · 2 orphans: x, y · in 0.0s
 
 local M = {}
 
----@alias pep.Op 'add'|'update'|'del'|'get'
+---@alias pep.Op 'add'|'update'|'del'|'get'|'build'
 
 --- Names, sorted and joined.
 ---@param names string[]
@@ -43,6 +44,7 @@ local changes = {
   add = { done = 'installed', verb = 'installed', none = 'nothing installed' },
   update = { done = 'updated', verb = 'updated', none = 'nothing to update' },
   del = { done = 'deleted', verb = 'deleted', none = 'nothing deleted' },
+  build = { done = 'built', verb = 'built', none = 'nothing built' },
 }
 -- The names an Updated or Deleted payload already uses for them.
 changes.delete = changes.del
@@ -52,6 +54,7 @@ changes.delete = changes.del
 ---@field installed? string[] add: what is on disk now that was not before
 ---@field updated? string[] update: what moved
 ---@field deleted? string[] del: what is gone
+---@field built? string[] build: what built
 ---@field failed? string[] what it could not do
 ---@field each? boolean what it reached was reported one by one: say only how many
 ---@field ms number how long it took

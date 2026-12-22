@@ -54,7 +54,7 @@ pep.setup({
 
 H.after_startup(function()
   -- From setup().
-  H.eq({ pep.stats, pep.messages() }, { nil, 'mine' }, 'one off, one replaced')
+  H.eq({ type(pep.stats), pep.messages() }, { 'function', 'mine' }, 'one replaced; stats() is core')
   H.eq(pep.clock(), { blink = true }, 'options, without `use`')
   H.eq(H.noted('^add%-on `broken` failed, and is off: .*no luck'), true, 'one that fails at its start')
   H.eq(H.noted('^add%-on `gone` does not load: there is no module `no%.such%.module`$'), true, 'one that is not there')

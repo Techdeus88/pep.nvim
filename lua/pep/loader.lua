@@ -465,6 +465,8 @@ local function run(p, reason, retry)
   count = count + 1
   p.order = count
   p.load_ms = (t2 - t0) / 1e6
+  -- Kept on the record, so pep.stats() needs nothing that listened at the time.
+  p.load_times = { packadd = (t1 - t0) / 1e6, config = (t2 - t1) / 1e6 }
   handler.loaded(p)
   state.set(p, 'loaded', reason)
   -- Always emitted: it is also the `User pepLoad` autocmd.

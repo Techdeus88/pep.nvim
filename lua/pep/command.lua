@@ -8,13 +8,14 @@
 --   :Pep get [name..]     all vim.pack.get() tells: branches, tags, where an update goes
 --   :Pep restore [name..] back to the commits the lockfile records; ! without asking
 --   :Pep sync             install what is missing, clean, then check for updates
---   :Pep clean            delete what no spec names any more; ! without asking
+--   :Pep clean [name..]   delete what no spec names any more; ! without asking
 --   :Pep del name..       delete plugins from disk; ! without asking
---   :Pep build name..     run builds again
+--   :Pep build [name..]   run builds again: these, or every plugin with one
 --   :Pep load name..      load plugins now
 --   :Pep log              open this session's log
 --
--- Add-ons bring more, and may take one of these over (addon.lua).
+-- update, clean, del, sync and build are require('pep')'s functions of those names, which run as
+-- tasks of their own. Add-ons bring more, and may take one of these over (addon.lua).
 
 local addon = require('pep.addon')
 local async = require('pep.async')
@@ -145,26 +146,7 @@ function subs.check(args)
 end
 
 function subs.update(args, bang)
-  if args[1] == 'pep' and #args == 1 then
-    require('pep.keep').update_now(not bang and require('pep').confirms())
-    return
-  end
-  run(
-    'update',
-    ---@async
-    function()
-      local names = #args > 0 and vim.tbl_map(function(p)
-        return p.name
-      end, (plugins(args))) or nil
-      if names and #names == 0 then
-        return
-      end
-      local ok, err = require('pep.disk').update(names, { force = bang or not require('pep').confirms() })
-      if not ok then
-        events.report(('update: %s'):format(err), levels.ERROR)
-      end
-    end
-  )
+  require('pep').update(#args > 0 and args or nil, { force = bang or nil })
 end
 
 function subs.get(args)
@@ -188,39 +170,8 @@ function subs.get(args)
   )
 end
 
---- Delete what no spec names any more, after a yes unless `bang`. Nothing while a spec
---- file is broken.
----@async
----@param bang boolean
-local function clean(bang)
-  local disk = require('pep.disk')
-  local orphans, broken = disk.orphans()
-  if #broken > 0 then
-    -- Not with ! either: what a broken file names looks dropped, and is not.
-    local msg = 'clean: nothing deleted, as plugins of a broken spec file look like strays. Mend it first: %s'
-    return events.report(msg:format(table.concat(broken, ', ')), levels.WARN)
-  end
-  local names = vim.tbl_map(function(o)
-    return o.name
-  end, orphans)
-  if #names == 0 then
-    return events.report('nothing to clean')
-  end
-  local question = ('Delete %s?'):format(table.concat(names, ', '))
-  if not bang and not require('pep').ask({ verb = 'Delete', names = names, question = question }) then
-    return
-  end
-  disk.del(names, { force = true })
-end
-
-function subs.clean(_, bang)
-  run(
-    'clean',
-    ---@async
-    function()
-      clean(bang)
-    end
-  )
+function subs.clean(args, bang)
+  require('pep').clean(#args > 0 and args or nil, { force = bang })
 end
 
 function subs.restore(args, bang)
@@ -288,85 +239,15 @@ function subs.del(args, bang)
       ('which plugins? %s; %s deletes those no spec names'):format(usercmd.text('del {name}'), usercmd.text('clean'))
     )
   end
-  run(
-    'del',
-    ---@async
-    function()
-      local disk = require('pep.disk')
-      local keep = package.loaded['pep.keep']
-      local names, own = {}, {}
-      for _, name in ipairs(args) do
-        if keep and keep.kept[name] then
-          own[#own + 1] = name
-        elseif not vim.list_contains(names, name) then
-          names[#names + 1] = name
-        end
-      end
-      if #own > 0 then
-        local how = require('pep.usercmd').text('update pep')
-        events.report(('pep keeps %s itself: %s'):format(table.concat(own, ', '), how), levels.WARN)
-      end
-      -- Only what vim.pack has: it raises on a name it does not know.
-      local ok, list = disk.get(nil, { info = false })
-      local on_disk = {}
-      for _, d in ipairs(ok and type(list) == 'table' and list or {}) do
-        on_disk[d.spec.name] = true
-      end
-      local unknown = vim.tbl_filter(function(name)
-        return not on_disk[name]
-      end, names)
-      names = vim.tbl_filter(function(name)
-        return on_disk[name]
-      end, names)
-      if #unknown > 0 then
-        events.report(('not on disk: %s'):format(table.concat(unknown, ', ')), levels.WARN)
-      end
-      if #names == 0 then
-        return
-      end
-      local specced = vim.tbl_filter(function(name)
-        return state.plugins[name] ~= nil
-      end, names)
-      local question = ('Delete %s?'):format(table.concat(names, ', '))
-      if #specced > 0 then
-        question = question
-          .. ('\n%s in your specs, so it installs again on the next start.'):format(
-            #specced == 1 and (specced[1] .. ' is') or (table.concat(specced, ', ') .. ' are')
-          )
-      end
-      if not bang and not require('pep').ask({ verb = 'Delete', names = names, question = question }) then
-        return
-      end
-      -- force: a plugin in use this session too; its code stays loaded until a restart.
-      local del_ok, err = disk.del(names, { force = true })
-      if not del_ok then
-        events.report(('del: %s'):format(err), levels.ERROR)
-      end
-    end
-  )
+  require('pep').delete(args, { force = bang })
 end
 
 function subs.sync(_, bang)
-  run(
-    'sync',
-    ---@async
-    function()
-      async.pawait(require('pep').install())
-      clean(bang)
-      events.emit('Synced')
-    end
-  )
+  require('pep').sync({ force = bang })
 end
 
 function subs.build(args)
-  local build = require('pep.build')
-  for _, p in ipairs((plugins(args))) do
-    if not p.data.build then
-      events.report(('`%s` has no build'):format(p.name), levels.WARN)
-    elseif not build.start(p) then
-      events.report(('`%s` is not installed'):format(p.name), levels.WARN)
-    end
-  end
+  require('pep').build(#args > 0 and args or nil)
 end
 
 function subs.load(args)
@@ -445,7 +326,7 @@ function M.complete(lead, line)
     if words[2] == 'update' then
       res[#res + 1] = 'pep'
     end
-  elseif words[2] == 'del' or words[2] == 'get' then
+  elseif words[2] == 'del' or words[2] == 'get' or words[2] == 'clean' then
     -- What is on disk: your plugins, and those no spec names any more.
     local disk = require('pep.disk')
     local keep = package.loaded['pep.keep']

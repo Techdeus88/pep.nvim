@@ -70,7 +70,6 @@ M.default_opts = {
   addons = {
     components = true,
     messages = true,
-    stats = true,
     ui = true,
   },
   specs = {
@@ -933,11 +932,14 @@ function M.setup(opts)
   )
 end
 
---- Add specs after setup(): they install, arm and load as setup()'s would.
+--- Add specs after setup(): they install, arm and load as setup()'s would. The task it
+--- returns is also what ready() returns.
 ---@param specs string|pep.Spec|(string|pep.Spec)[]
+---@return vim.async.Task?
 function M.add(specs)
   if not M.opts then
-    return events.report('add(): call setup() first', levels.ERROR)
+    events.report('add(): call setup() first', levels.ERROR)
+    return nil
   end
   local origin = caller()
   log.debug('add', 'add() from %s', origin and origin.file or '?')
@@ -948,6 +950,7 @@ function M.add(specs)
       return spec.register(keep.drop(spec.collect({ specs }, origin)))
     end
   )
+  return registering
 end
 
 --- The registration last asked for, setup()'s or an add()'s: done once its specs are
@@ -958,15 +961,126 @@ function M.ready()
   return registering or async.spawn('pep ready', function() end)
 end
 
---- Install what your specs list and the disk lacks. A plugin whose install failed gets
---- another try, and then starts as it would have at startup: init, armed, loaded if it
---- loads now. One deleted this session gets its files back, and stays as it was. Takes
---- its turn with setup() and add(); the task it returns is also what ready() returns.
+-- The plugin API ---------------------------------------------------------------
+--
+-- Each function that acts on plugins takes the same targets (pep.targets): nothing for
+-- every plugin, a name, an `owner/repo` or URL, a spec, a record, or a list of these. Each
+-- returns a task straight away and never holds the editor or raises at you: what goes
+-- wrong is reported. Await the task in a task of yours, or `:wait()` it, for the result.
+
+--- A task that is over before it starts, with `value` as its result.
+---@param name string
+---@param value? any
 ---@return vim.async.Task
-function M.install()
+local function finished(name, value)
+  return async.spawn('pep ' .. name, function()
+    return value
+  end)
+end
+
+--- The names targets come to, with what is not a target reported.
+---@param fname string the API function, for the report
+---@param targets? pep.Targets
+---@return string[]? names nil: every plugin
+local function names_of(fname, targets)
+  local names, bad = require('pep.targets').names(targets)
+  if #bad > 0 then
+    events.report(('%s(): not a plugin: %s'):format(fname, require('pep.targets').describe(bad)), levels.WARN)
+  end
+  return names
+end
+
+--- Those of `names` your specs list, with the rest reported.
+---@param fname string
+---@param names string[]
+---@param also? table<string, true> names that count as known though no spec lists them
+---@return string[]
+local function known(fname, names, also)
+  local res, unknown = {}, {}
+  for _, name in ipairs(names) do
+    if state.plugins[name] or (also and also[name]) then
+      res[#res + 1] = name
+    else
+      unknown[#unknown + 1] = name
+    end
+  end
+  if #unknown > 0 then
+    events.report(('%s(): no plugin %s'):format(fname, table.concat(unknown, ', ')), levels.WARN)
+  end
+  return res
+end
+
+--- A task of the API's own: what goes wrong in it is reported, never raised. Work that
+--- hands vim.pack something waits a tick first, so a command line clears before vim.pack
+--- holds the editor.
+---@param name string
+---@param fn async fun(): any
+---@return vim.async.Task
+local function api_task(name, fn)
+  return async.spawn(
+    'pep ' .. name,
+    ---@async
+    function()
+      async.tick()
+      local ok, res = pcall(fn)
+      log.debug('api', '%s(): %s', name, ok and 'done' or ('failed: ' .. tostring(res)))
+      if not ok then
+        if res ~= 'closed' then
+          events.report(('%s(): %s'):format(name, res), levels.ERROR)
+        end
+        return nil
+      end
+      return res
+    end
+  )
+end
+
+--- Install what your specs list and the disk lacks: every plugin, or those you name. A
+--- plugin whose install failed gets another try, and then starts as it would have at
+--- startup: init, armed, loaded if it loads now. One deleted this session gets its files
+--- back, and stays as it was. A spec no plugin has yet is added first, as add() would.
+--- Takes its turn with setup() and add(); the task it returns is also what ready() returns,
+--- and ends with the plugins that started.
+---@param targets? pep.Targets default: every plugin
+---@return vim.async.Task<pep.Plugin[]>
+function M.install(targets)
   if not M.opts then
     events.report('install(): call setup() first', levels.ERROR)
-    return async.spawn('pep install', function() end)
+    return finished('install', {})
+  end
+  local fresh = targets ~= nil and require('pep.targets').new_specs(targets) or {}
+  local new = {} ---@type table<string, true>
+  for _, s in ipairs(fresh) do
+    local n = require('pep.targets').names(s)
+    new[n and n[1] or ''] = true
+  end
+  local names = names_of('install', targets)
+  if names then
+    -- Those added now install with their add.
+    names = known(
+      'install',
+      vim.tbl_filter(function(n)
+        return not new[n]
+      end, names)
+    )
+  end
+  if #fresh > 0 then
+    log.debug('install', 'install(): new specs first %s', vim.tbl_keys(new))
+    local origin = caller()
+    register(
+      'add',
+      ---@async
+      function()
+        return spec.register(keep.drop(spec.collect({ fresh }, origin)))
+      end
+    )
+  end
+  if names and #names == 0 then
+    return registering or finished('install', {})
+  end
+  local only = names and {} or nil ---@type table<string, true>?
+  for _, n in ipairs(names or {}) do
+    only[n] = true
   end
   register(
     'install',
@@ -977,7 +1091,9 @@ function M.install()
       installing:release()
       local failed, deleted = {}, {}
       for _, p in ipairs(state.list) do
-        if p.state == 'failed' and p.failed_in == 'install' then
+        if only and not only[p.name] then
+          -- Not asked about.
+        elseif p.state == 'failed' and p.failed_in == 'install' then
           failed[#failed + 1] = p
         elseif not p.path and not p.dir and p.state ~= 'disabled' and p.state ~= 'registered' then
           deleted[#deleted + 1] = p
@@ -985,7 +1101,16 @@ function M.install()
       end
       log.debug('install', 'install(): failed %s; deleted %s', failed, deleted)
       if #failed == 0 and #deleted == 0 then
-        events.report('nothing to install')
+        if #fresh == 0 then
+          events.report(
+            only
+                and ('nothing to install: %s %s on disk'):format(
+                  table.concat(vim.tbl_keys(only), ', '),
+                  vim.tbl_count(only) == 1 and 'is' or 'are'
+                )
+              or 'nothing to install'
+          )
+        end
         return {}
       end
       -- Its files only: the record is pending or loaded, and stays that way.
@@ -1009,18 +1134,20 @@ end
 
 --- All vim.pack.get() tells of one plugin, of several, or of every one it has, without
 --- holding the editor. Await the task it returns for the list: vim.pack's own, in the order
---- you asked; each plugin's is also its record's `got`.
----@param names? string|string[] default: every plugin vim.pack has
+--- you asked; each plugin's is also its record's `got`. Plugins no spec names any more
+--- count too: they are on disk.
+---@param targets? pep.Targets default: every plugin vim.pack has
 ---@param opts? { offline?: boolean } offline = false: fetch each first; default true
 ---@return vim.async.Task<vim.pack.PlugData[]>
-function M.get(names, opts)
-  if type(names) == 'string' then
-    names = { names }
-  end
+function M.get(targets, opts)
+  local names = names_of('get', targets)
   return async.spawn(
     'pep get',
     ---@async
     function()
+      if names and #names == 0 then
+        return {}
+      end
       local list, unknown, err = require('pep.disk').info(names, opts)
       if #unknown > 0 then
         events.report(('get(): vim.pack does not have %s'):format(table.concat(unknown, ', ')), levels.WARN)
@@ -1034,19 +1161,514 @@ function M.get(names, opts)
 end
 
 --- Fetch these plugins, or all, and say which have updates, moving none: what `:Pep check`
---- does. Await the task it returns for what it found; pep.updates() keeps that.
----@param names? string|string[] default: every plugin
+--- does. Await the task it returns for what it found; pep.updates() keeps that. It takes
+--- what get() takes; where get() tells all vim.pack knows, this answers "what would an
+--- update bring".
+---@param targets? pep.Targets default: every plugin
 ---@param opts? pep.CheckOpts
 ---@return vim.async.Task<pep.CheckResult>
-function M.check(names, opts)
+function M.check(targets, opts)
   if not M.opts then
     events.report('check(): call setup() first', levels.ERROR)
-    return async.spawn('pep check', function() end)
+    return finished('check')
   end
-  if type(names) == 'string' then
-    names = { names }
+  local names = names_of('check', targets)
+  if names and #names == 0 then
+    return finished('check')
   end
   return updates.check(names, opts)
+end
+
+---@class pep.UpdateOpts
+---@field force? boolean apply without vim.pack's review tab, and without asking; default: the
+--- `confirm` option says whether to ask
+---@field offline? boolean move to what the last fetch found, fetching nothing
+---@field target? string vim.pack's: 'lockfile' moves each back to the commit the lockfile records
+
+--- Update these plugins, or all: with vim.pack's review tab, unless `force` or
+--- `confirm = false` say to apply straight away. `pep` among the names updates pep itself.
+--- Await the task for whether vim.pack's call went through.
+---@param targets? pep.Targets default: every plugin
+---@param opts? pep.UpdateOpts
+---@return vim.async.Task<boolean>
+function M.update(targets, opts)
+  opts = opts or {}
+  if not M.opts then
+    events.report('update(): call setup() first', levels.ERROR)
+    return finished('update', false)
+  end
+  local names = names_of('update', targets)
+  local self = false
+  if names then
+    self = vim.list_contains(names, 'pep') and not state.plugins.pep
+    names = known('update', names, { pep = true })
+    names = vim.tbl_filter(function(n)
+      return n ~= 'pep' or state.plugins.pep ~= nil
+    end, names)
+    if #names == 0 and not self then
+      return finished('update', false)
+    end
+  end
+  local force = opts.force == true or not M.confirms()
+  return api_task(
+    'update',
+    ---@async
+    function()
+      if self then
+        async.pawait(keep.update_now(not force))
+        if #names == 0 then
+          return true
+        end
+      end
+      local ok, err = require('pep.disk').update(names, {
+        force = force,
+        offline = opts.offline,
+        target = opts.target,
+      })
+      if not ok then
+        events.report(('update: %s'):format(err), levels.ERROR)
+      end
+      return ok == true
+    end
+  )
+end
+
+--- Which of these paths are gone from disk.
+---@param list { name: string, path?: string }[]
+---@return string[]
+local function gone(list)
+  local res = {}
+  for _, d in ipairs(list) do
+    if not (d.path and vim.uv.fs_stat(d.path)) then
+      res[#res + 1] = d.name
+    end
+  end
+  return res
+end
+
+--- clean(), in its task.
+---@async
+---@param names? string[]
+---@param force? boolean
+---@return string[] deleted
+local function clean(names, force)
+  local disk = require('pep.disk')
+  local orphans, broken = disk.orphans()
+  if #broken > 0 then
+    -- Not with force either: what a broken file names looks dropped, and is not.
+    local msg = 'clean: nothing deleted, as plugins of a broken spec file look like strays. Mend it first: %s'
+    events.report(msg:format(table.concat(broken, ', ')), levels.WARN)
+    return {}
+  end
+  if names then
+    local asked = {}
+    for _, n in ipairs(names) do
+      asked[n] = true
+    end
+    local kept_on = vim.tbl_filter(function(n)
+      return state.plugins[n] ~= nil or keep.kept[n] ~= nil
+    end, names)
+    if #kept_on > 0 then
+      events.report(
+        ('clean: %s %s in your specs: not a stray. delete() takes it off disk'):format(
+          table.concat(kept_on, ', '),
+          #kept_on == 1 and 'is' or 'are'
+        ),
+        levels.WARN
+      )
+    end
+    orphans = vim.tbl_filter(function(o)
+      return asked[o.name]
+    end, orphans)
+  end
+  local list = vim.tbl_map(function(o)
+    return o.name
+  end, orphans)
+  if #list == 0 then
+    events.report('nothing to clean')
+    return {}
+  end
+  local question = ('Delete %s?'):format(table.concat(list, ', '))
+  if not force and not M.ask({ verb = 'Delete', names = list, question = question }) then
+    return {}
+  end
+  disk.del(list, { force = true })
+  return gone(orphans)
+end
+
+--- Delete what vim.pack has on disk and no spec of this session names: every such plugin,
+--- or those of them you name. Asks first, unless `force`. Nothing while a spec file is
+--- broken: it may name them, and nobody can tell which. Await the task for what it deleted.
+---@param targets? pep.Targets default: every stray
+---@param opts? { force?: boolean }
+---@return vim.async.Task<string[]>
+function M.clean(targets, opts)
+  opts = opts or {}
+  local names = names_of('clean', targets)
+  if names and #names == 0 then
+    return finished('clean', {})
+  end
+  return api_task(
+    'clean',
+    ---@async
+    function()
+      return clean(names, opts.force)
+    end
+  )
+end
+
+--- Delete plugins from disk, by name: yours, or ones no spec names any more. Asks first,
+--- unless `force`; one of your specs installs again on the next start, and one in use this
+--- session keeps its code loaded until a restart. pep itself is not deleted here: it is
+--- kept through `self`. Await the task for what it deleted.
+---@param targets pep.Targets
+---@param opts? { force?: boolean }
+---@return vim.async.Task<string[]>
+function M.delete(targets, opts)
+  opts = opts or {}
+  if targets == nil then
+    events.report('delete(): which plugins? clean() deletes those no spec names', levels.WARN)
+    return finished('delete', {})
+  end
+  local names = names_of('delete', targets) --[[@as string[] ]]
+  local own = {}
+  names = vim.tbl_filter(function(name)
+    if keep.kept[name] then
+      own[#own + 1] = name
+      return false
+    end
+    return true
+  end, names)
+  if #own > 0 then
+    local how = require('pep.usercmd').text('update pep')
+    events.report(('pep keeps %s itself: %s'):format(table.concat(own, ', '), how), levels.WARN)
+  end
+  if #names == 0 then
+    return finished('delete', {})
+  end
+  return api_task(
+    'delete',
+    ---@async
+    function()
+      local disk = require('pep.disk')
+      -- Only what vim.pack has: it raises on a name it does not know.
+      local ok, list = disk.get(nil, { info = false })
+      local on_disk = {}
+      for _, d in ipairs(ok and type(list) == 'table' and list or {}) do
+        on_disk[d.spec.name] = d.path
+      end
+      local unknown = vim.tbl_filter(function(name)
+        return not on_disk[name]
+      end, names)
+      local these = vim.tbl_filter(function(name)
+        return on_disk[name] ~= nil
+      end, names)
+      if #unknown > 0 then
+        events.report(('not on disk: %s'):format(table.concat(unknown, ', ')), levels.WARN)
+      end
+      if #these == 0 then
+        return {}
+      end
+      local specced = vim.tbl_filter(function(name)
+        return state.plugins[name] ~= nil
+      end, these)
+      local question = ('Delete %s?'):format(table.concat(these, ', '))
+      if #specced > 0 then
+        question = question
+          .. ('\n%s in your specs, so it installs again on the next start.'):format(
+            #specced == 1 and (specced[1] .. ' is') or (table.concat(specced, ', ') .. ' are')
+          )
+      end
+      if not opts.force and not M.ask({ verb = 'Delete', names = these, question = question }) then
+        return {}
+      end
+      -- force: a plugin in use this session too; its code stays loaded until a restart.
+      local del_ok, err = disk.del(these, { force = true })
+      if not del_ok then
+        events.report(('del: %s'):format(err), levels.ERROR)
+      end
+      return gone(vim.tbl_map(function(name)
+        return { name = name, path = on_disk[name] }
+      end, these))
+    end
+  )
+end
+
+--- `:Pep del` by its other name.
+M.del = M.delete
+
+---@class pep.BuildResult
+---@field built string[] the plugins whose build went through
+---@field failed string[] those whose build failed; each says why in a report
+
+--- Run the `build` of these plugins again, or of every plugin that has one: a shell
+--- command, a `:Cmd` or a Lua function, as after an install or update. Two run at once;
+--- one already running is waited for, not started twice. Await the task for what built.
+---@param targets? pep.Targets default: every installed plugin with a build
+---@return vim.async.Task<pep.BuildResult>
+function M.build(targets)
+  local none = { built = {}, failed = {} }
+  if not M.opts then
+    events.report('build(): call setup() first', levels.ERROR)
+    return finished('build', none)
+  end
+  local names = names_of('build', targets)
+  local list = {} ---@type pep.Plugin[]
+  if names then
+    local nobuild, missing = {}, {}
+    for _, name in ipairs(known('build', names)) do
+      local p = state.plugins[name]
+      if not p.data.build then
+        nobuild[#nobuild + 1] = name
+      elseif not p.path then
+        missing[#missing + 1] = name
+      else
+        list[#list + 1] = p
+      end
+    end
+    if #nobuild > 0 then
+      events.report(
+        ('build(): %s %s no build'):format(table.concat(nobuild, ', '), #nobuild == 1 and 'has' or 'have'),
+        levels.WARN
+      )
+    end
+    if #missing > 0 then
+      events.report(
+        ('build(): %s %s not installed'):format(table.concat(missing, ', '), #missing == 1 and 'is' or 'are'),
+        levels.WARN
+      )
+    end
+  else
+    list = vim.tbl_filter(function(p)
+      return p.data.build ~= nil and p.path ~= nil and p.state ~= 'disabled'
+    end, state.list)
+  end
+  if #list == 0 then
+    if not names then
+      events.report('nothing to build')
+    end
+    return finished('build', none)
+  end
+  local start = hrtime()
+  -- Started now, as :Pep build always has: each is its plugin's own task.
+  local tasks = {}
+  for _, p in ipairs(list) do
+    if not build.running(p) then
+      -- What this build says, not the last one: a build turned off midway says nothing.
+      p.built = nil
+    end
+    tasks[#tasks + 1] = { p = p, task = build.start(p) }
+  end
+  return api_task(
+    'build',
+    ---@async
+    function()
+      local res = { built = {}, failed = {} }
+      for _, t in ipairs(tasks) do
+        if t.task then
+          async.pawait(t.task)
+        end
+        local ok = t.p.built ~= nil and t.p.built.ok
+        local into = ok and res.built or res.failed
+        into[#into + 1] = t.p.name
+      end
+      local d = {
+        names = vim.tbl_map(function(t)
+          return t.p.name
+        end, tasks),
+        built = res.built,
+        failed = res.failed,
+        ms = (hrtime() - start) / 1e6,
+      }
+      events.report(require('pep.ops').summary('build', d), #res.failed > 0 and levels.WARN or nil)
+      return res
+    end
+  )
+end
+
+--- Install what is missing, then clean what no spec names (asking first, unless `force`),
+--- then send Synced, on which pep checks for updates. Await the task for what it did.
+---@param opts? { force?: boolean }
+---@return vim.async.Task<{ installed: pep.Plugin[], deleted: string[] }>
+function M.sync(opts)
+  opts = opts or {}
+  if not M.opts then
+    events.report('sync(): call setup() first', levels.ERROR)
+    return finished('sync', { installed = {}, deleted = {} })
+  end
+  return api_task(
+    'sync',
+    ---@async
+    function()
+      local _, installed = async.pawait(M.install())
+      local deleted = clean(nil, opts.force)
+      events.emit('Synced')
+      return { installed = installed or {}, deleted = deleted }
+    end
+  )
+end
+
+---@class pep.PluginStat
+---@field name string
+---@field state pep.State
+---@field when? string how it loads, as resolved: 'now', 'later' or 'trigger'
+---@field reason? string what loaded it, or turned it off
+---@field order? integer where it came in the order things loaded
+---@field ms? number packadd and config together; nil until it loads
+---@field packadd? number
+---@field config? number
+
+---@class pep.LoadStat
+---@field name string
+---@field reason string what loaded it: 'now', 'later', 'event BufReadPost', 'dep of x'
+---@field ms number packadd and config together
+---@field packadd number
+---@field config number
+
+---@class pep.Stats: pep.BaseStats
+---@field loaded integer how many have loaded
+---@field load_ms number all their loads together
+---@field loads pep.LoadStat[] what loaded, in that order
+---@field plugins pep.PluginStat[] every plugin, in the order your specs declare them; with
+--- `{ plugins = true }`, each with its record's fields too
+---@field now integer plugins loaded at startup
+---@field later integer loaded after the UI is up: `now_if_args` and the rest, as they resolved
+---@field trigger integer waiting on an event, command, key or filetype, fired or not
+---@field disabled integer off this session, whatever their load
+---@field pack? vim.pack.PlugData[] with `{ pack = true }`; nil while vim.pack is busy, or
+--- before pep's own first call to it
+
+--- What pep.stats({ plugins = true }) adds to each plugin.
+---@param p pep.Plugin
+---@return table
+local function record_of(p)
+  return {
+    src = p.src,
+    version = p.version,
+    spec = vim.deepcopy(p.data),
+    origin = p.origin,
+    load = p.load,
+    deps = p.deps,
+    path = p.path,
+    rev = p.rev,
+    err = p.err,
+  }
+end
+
+--- The startup time and plugin count (base_stats()), and how long every plugin took to
+--- load, by the record each keeps: no add-on needed. Made for dashboards.
+---@param opts? { plugins?: boolean, pack?: boolean } plugins: each plugin's record too;
+--- pack: what vim.pack has on disk
+---@return pep.Stats
+function M.stats(opts)
+  opts = opts or {}
+  local s = M.base_stats() --[[@as pep.Stats]]
+  s.loaded, s.load_ms, s.loads, s.plugins = 0, 0, {}, {}
+  s.now, s.later, s.trigger, s.disabled = 0, 0, 0, 0
+  for _, p in ipairs(state.list) do
+    local t = p.load_times
+    local stat = {
+      name = p.name,
+      state = p.state,
+      when = p.when,
+      reason = p.reason,
+      order = p.order,
+      ms = p.load_ms,
+      packadd = t and t.packadd,
+      config = t and t.config,
+    }
+    if opts.plugins then
+      stat = vim.tbl_extend('force', stat, record_of(p))
+    end
+    s.plugins[#s.plugins + 1] = stat
+    -- By `when`, as resolved: the declared `load` has five values, and a trigger plugin
+    -- with nothing to wait on loads later.
+    local k = p.state == 'disabled' and 'disabled' or p.when
+    if s[k] then
+      s[k] = s[k] + 1
+    end
+    if p.state == 'loaded' and p.load_ms then
+      s.loaded = s.loaded + 1
+      s.load_ms = s.load_ms + p.load_ms
+      s.loads[#s.loads + 1] = {
+        name = p.name,
+        reason = p.reason,
+        ms = p.load_ms,
+        packadd = t and t.packadd or p.load_ms,
+        config = t and t.config or 0,
+        order = p.order,
+      }
+    end
+  end
+  table.sort(s.loads, function(a, b)
+    return (a.order or 0) < (b.order or 0)
+  end)
+  for _, l in ipairs(s.loads) do
+    l.order = nil
+  end
+  -- No git. Not while vim.pack is writing, nor before pep's own first call to it: that one
+  -- installs what the lockfile lists and the disk lacks, so a get() ahead of it, from a
+  -- dashboard on a new machine, would install all that before the UI is up.
+  if opts.pack and require('pep.disk').idle() then
+    local ok, list = pcall(vim.pack.get, nil, { info = false })
+    s.pack = ok and list or nil
+  end
+  return s
+end
+
+---@class pep.LogEntry
+---@field msg any what to log: a string as it is, anything else inspected on one line
+---@field level? integer|string vim.log.levels or its name: 'warn', 'ERROR'; default INFO
+---@field scope? string what it is about, in the line's brackets; default 'user'
+
+---@class pep.LogOpts
+---@field level? integer|string for every entry that names none; default INFO
+---@field scope? string for every entry that names none; default 'user'
+---@field notify? boolean report it as well, as pep's own reports are: on screen, in the
+--- messages; default false, the log file only
+
+local level_names = { [0] = 'TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR' }
+
+---@param v? integer|string
+---@return integer
+local function level_of(v)
+  if type(v) == 'number' and level_names[v] then
+    return v
+  end
+  if type(v) == 'string' then
+    return levels[v:upper()] or levels.INFO
+  end
+  return levels.INFO
+end
+
+--- Write to this session's log, the one :Pep log opens: one entry or a list of them, each a
+--- message or a pep.LogEntry. Returns the log file's path; with nothing to log, only that.
+---   pep.log('formatted on save')
+---   pep.log({ 'one', 'two' }, { scope = 'myconfig' })
+---   pep.log({ msg = 'slow start', level = 'warn' }, { notify = true })
+---@param entries? any|pep.LogEntry|(any|pep.LogEntry)[]
+---@param opts? pep.LogOpts
+---@return string path
+function M.log(entries, opts)
+  opts = opts or {}
+  if entries == nil then
+    return log.path
+  end
+  local list = (type(entries) == 'table' and entries.msg == nil and vim.islist(entries)) and entries or { entries }
+  for _, e in ipairs(list) do
+    if type(e) ~= 'table' or e.msg == nil then
+      e = { msg = e }
+    end
+    local msg = type(e.msg) == 'string' and e.msg or vim.inspect(e.msg, { newline = ' ', indent = '' })
+    local level = level_of(e.level or opts.level)
+    local scope = e.scope or opts.scope or 'user'
+    if opts.notify then
+      events.report(msg, level, scope)
+    else
+      log.log(level_names[level], scope, msg)
+    end
+  end
+  return log.path
 end
 
 --- Turn a plugin that `cond` turned off back on, for this session: it starts as it would

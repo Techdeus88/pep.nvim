@@ -20,7 +20,7 @@ H.eq(pep.start_time() <= vim.uv.hrtime() - live.startup_ms * 1e6 + 1e6, true, 's
 
 H.after_startup(function()
   H.eq(live.count, 0, 'no plugins')
-  H.eq(pep.stats, nil, 'stats() comes from the add-on')
+  H.eq(pep.stats().count, 0, 'stats() needs no add-on')
   local frozen = pep.base_stats().startup_ms
   H.eq(frozen >= live.startup_ms, true, 'frozen at VimEnter, after setup()')
   vim.uv.sleep(20)

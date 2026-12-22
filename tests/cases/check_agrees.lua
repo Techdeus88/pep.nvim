@@ -94,7 +94,13 @@ H.after_startup(function()
 
   -- Not two empty lists that agree: each that moved upstream has an update.
   H.eq(checked.updates, { 'alpha.nvim', 'beta.nvim', 'delta.nvim', 'gamma' }, 'what the check found')
-  H.eq(vim.tbl_keys(ours), vim.tbl_keys(theirs), 'the same plugins have an update')
+  -- Sorted: the keys of a table come in no order.
+  local function keys(t)
+    local res = vim.tbl_keys(t)
+    table.sort(res)
+    return res
+  end
+  H.eq(keys(ours), keys(theirs), 'the same plugins have an update')
   for name, t in pairs(theirs) do
     H.eq(ours[name], t, ('%s: the same commits, from and to'):format(name))
   end

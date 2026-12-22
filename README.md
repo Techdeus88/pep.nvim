@@ -41,8 +41,8 @@ The full reference is in the help file: `:help pep`.
            │ events, reports                  │ public API and :Pep
            ▼                                  │
 ┌──────────────────────── add-ons ────────────┴──────────┐
-│ ui            messages        stats        components  │
-│ the drawer    what you see    load times   statusline  │
+│ ui                 messages              components    │
+│ the drawer         what you see          statusline    │
 └────────────────────────────────────────────────────────┘
 ```
 
@@ -220,9 +220,9 @@ once. A build cut short by quitting Neovim runs again at the next start.
 | `:Pep update pep` | Update pep itself | Without asking |
 | `:Pep restore [name..]` | Go back to the commits in the lockfile | Without asking |
 | `:Pep sync` | Install what is missing, clean, then check | Without asking |
-| `:Pep clean` | Delete plugins that no spec names | Without asking |
+| `:Pep clean [name..]` | Delete plugins that no spec names: all, or these | Without asking |
 | `:Pep del name..` | Delete these plugins | Without asking |
-| `:Pep build name..` | Run builds again | |
+| `:Pep build [name..]` | Run builds again: these, or every plugin with one | |
 | `:Pep load name..` | Load plugins now | |
 | `:Pep get [name..]` | What `vim.pack` knows: branches, tags, where an update goes | |
 | `:Pep log` | Open this session's log | |
@@ -257,21 +257,20 @@ pep speaks through `vim.notify`, `vim.pack` shows its own progress, and question
 
 ## The add-ons
 
-There are four, all on by default. Each is a single async task, and what it set up goes away when you
+There are three, all on by default. Each is a single async task, and what it set up goes away when you
 turn it off.
 
 | Add-on | What it adds | Without it |
 |---|---|---|
 | [`ui`](#ui-the-drawer) | The drawer, `pep.open()`, `pep.close()`, `pep.toggle()` | `:Pep` prints a summary |
 | [`messages`](#messages) | One quiet line of progress, a history, `:Pep messages`, `pep.messages()` | Plain `vim.notify`, and `vim.pack`'s own output |
-| [`stats`](#stats) | `pep.stats()`: what loaded, why, and how long it took | `pep.base_stats()`: startup time and plugin count |
 | [`components`](#components) | `pep.components` for your statusline, and `pep.progress()` | Nothing in your statusline |
 
 ```lua
 require('pep').setup({
   addons = {
     ui = { size = 75, numbers = true }, -- on, with options
-    stats = false, -- off
+    components = false, -- off
     messages = { level = vim.log.levels.WARN },
   },
 })
@@ -316,6 +315,8 @@ Options: `level` (the lowest level shown; default `INFO`), `progress` (default `
 
 ### stats
 
+`pep.stats()` is pep's own, and needs no add-on: every plugin's record keeps how long it took to load.
+
 ```lua
 local s = require('pep').stats()
 print(('%d plugins, started in %.0f ms'):format(s.count, s.startup_ms))
@@ -324,8 +325,9 @@ for _, l in ipairs(s.loads) do
 end
 ```
 
-Made for dashboards. `stats({ plugins = true })` adds every plugin's record, and
-`stats({ pack = true })` what `vim.pack` has on disk.
+Made for dashboards. `s.plugins` lists every plugin, loaded or not, with its `state`, `reason`, and
+`ms`, `packadd` and `config` once it has loaded. `stats({ plugins = true })` adds each one's record,
+and `stats({ pack = true })` what `vim.pack` has on disk.
 
 ### components
 
@@ -419,7 +421,7 @@ require('pep').setup({ addons = { ui = false, messages = { level = vim.log.level
 
 ```lua
 -- Only the drawer
-require('pep').setup({ addons = { messages = false, stats = false, components = false } })
+require('pep').setup({ addons = { messages = false, components = false } })
 ```
 
 ## Options
@@ -427,7 +429,7 @@ require('pep').setup({ addons = { messages = false, stats = false, components = 
 ```lua
 require('pep').setup({
   specs = { import = { 'plugins' } }, -- modules under lua/, folders, or specs
-  addons = { ui = true, messages = true, stats = true, components = true },
+  addons = { ui = true, messages = true, components = true },
   colorscheme = nil, -- 'tokyonight': install, load and apply it before all else
   confirm = true, -- ask before installing, and review updates
   defer = true, -- wait for the UI before installing what is missing
@@ -454,10 +456,15 @@ require('pep').setup({ self = { branch = 'main' } })
 |---|---|
 | `setup(opts)` | Start pep. Call it once |
 | `add(specs)` | Add specs after `setup()` |
-| `install()` | Install what is missing; returns a task |
-| `check(names?, opts?)` | Look for updates; returns a task |
+| `install(targets?)` | Install what is missing, every plugin or those named. A spec no plugin has yet is added first |
+| `update(targets?, opts?)` | Update, with `vim.pack`'s review tab; `{ force = true }` applies without it. `'pep'` updates pep itself |
+| `check(targets?, opts?)` | Look for updates, moving nothing |
 | `updates()` | What checks found |
-| `get(names?, opts?)` | What `vim.pack` knows of plugins; returns a task |
+| `get(targets?, opts?)` | What `vim.pack` knows of plugins |
+| `clean(targets?, opts?)` | Delete plugins no spec names any more: all of them, or those named. Asks unless `{ force = true }` |
+| `delete(targets, opts?)` | Delete plugins from disk (`del` too). Asks unless `{ force = true }` |
+| `sync(opts?)` | Install what is missing, then clean, then check |
+| `build(targets?)` | Run builds again: those named, or every plugin with one |
 | `load(name)` | Load a plugin now. Waits, and returns whether it loaded |
 | `enable(name)` | Turn on a plugin that `cond` turned off, for this session; returns a task |
 | `ready()` | A task that ends once your specs are read and `now` plugins have started |
@@ -465,7 +472,22 @@ require('pep').setup({ self = { branch = 'main' } })
 | `now(fn)`, `later(fn)` | Run a function with the `now` or the `later` plugins. `now_if_args` and `later_if_args` too |
 | `on(event, fn)` | Listen to an event; returns a function that stops it |
 | `addon(name, value?)` | Turn an add-on on or off, or replace it |
-| `base_stats()` | Startup time and plugin count |
+| `stats(opts?)` | Startup time, plugin count, and every plugin with its load times |
+| `base_stats()` | Startup time and plugin count only |
+| `log(entries, opts?)` | Write a line, or a list of them, to this session's log (`:Pep log`); returns its path |
+
+Every function from `install` to `build` returns a task, and takes the same *targets*: nothing (every
+plugin), a name, an `owner/repo` or URL, a spec, a record from `plugin()`, or a list of any of these.
+
+```lua
+local pep = require('pep')
+pep.update('gamma')                                   -- by name
+pep.update({ 'nvim-lua/plenary.nvim', 'mini.nvim' })  -- a list, by src and by name
+pep.install({ 'owner/new.nvim', event = 'BufRead' })  -- a new spec: added, then installed
+pep.delete(pep.plugin('old.nvim'), { force = true })
+pep.build('telescope-fzf-native.nvim')
+pep.log({ 'formatted', { msg = 'slow', level = 'warn' } }, { scope = 'myconfig' })
+```
 
 Await a returned task in a task of your own:
 
